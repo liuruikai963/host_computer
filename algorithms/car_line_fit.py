@@ -14,9 +14,10 @@ SINGLE_EDGE_MAX_ANTICIPATION_RATIO = 0.10
 SINGLE_EDGE_CURVE_RATIO = 0.62
 SINGLE_EDGE_MIDDLE_BLEND = 0.72
 SINGLE_EDGE_NEAR_BLEND = 0.05
-SINGLE_EDGE_NORMAL_HALF_WIDTH_RATIO = 0.370
-SINGLE_EDGE_NORMAL_SLOPE_LIMIT = 1.35
-SINGLE_EDGE_MIN_SAFE_GAP_RATIO = 0.30
+CROSSROAD_CONFIRM_FRAMES = 2
+CROSSROAD_MIN_LOCK_FRAMES = 6
+CROSSROAD_CLEAR_FRAMES = 3
+CROSSROAD_MAX_BLIND_FRAMES = 24
 
 
 @dataclass
@@ -42,9 +43,12 @@ class CarLineFitAlgorithm:
         self._crossroad_confirm_frames = 0
         self._crossroad_target: int | None = None
         self._crossroad_exit_row = -1
+        self._crossroad_anchor: int | None = None
+        self._crossroad_lock_active = False
+        self._crossroad_lock_frames = 0
+        self._crossroad_clear_frames = 0
         self._far_turn_hint = 0
         self._parallel_single_edge_active = False
-        self._hard_parallel_single_edge_active = False
         self._parallel_single_edge_start = 0
 
     def process(self, gray: GrayImage, params: AlgorithmParams) -> LineFitResult:
@@ -129,11 +133,7 @@ class CarLineFitAlgorithm:
             )
         _limit_center_step(center_line, left_edge, right_edge, 6, predicted_far_rows, w)
         _enforce_far_turn_entry(center_line, confidence, far_turn_targets, w)
-        self._limit_center_temporal(center_line, confidence, w)
-        if self._hard_parallel_single_edge_active:
-            # Reapply the offset after temporal filtering: a stale path may be
-            # smooth, but it must never turn a one-edge bend into a chord that
-            # approaches or intersects the observed boundary.
+        if self._parallel_single_edge_active:
             _enforce_parallel_single_edge_path(
                 center_line,
                 confidence,
@@ -141,9 +141,9 @@ class CarLineFitAlgorithm:
                 self._parallel_single_edge_start,
                 w,
             )
-        _enforce_single_edge_safety_corridor(
-            center_line, left_edge, right_edge, confidence, single_edge_targets, w
-        )
+        if self._crossroad_lock_active and scene.name == "crossroad":
+            _enforce_locked_crossroad_straight(center_line, confidence, scene, w, h)
+        self._limit_center_temporal(center_line, confidence, w)
 
         center_visible_start = _center_road_visible_start(row_candidates, center_line, w, h, True)
         if scene.name == "crossroad" and scene.target is not None and scene.exit_row >= 0:
@@ -187,7 +187,7 @@ class CarLineFitAlgorithm:
         )
 
     def _stabilize_scene(self, detected: SceneState, w: int) -> SceneState:
-        """Require consecutive evidence and smooth the selected crossroad exit."""
+        """Lock the straight exit until the car has fully crossed the junction."""
         if detected.name == "crossroad" and detected.target is not None:
             if (
                 self._crossroad_target is not None
@@ -200,31 +200,49 @@ class CarLineFitAlgorithm:
                 self._crossroad_exit_row = round(
                     self._crossroad_exit_row * 0.65 + detected.exit_row * 0.35
                 )
+                previous_anchor = self._crossroad_anchor or detected.anchor
+                self._crossroad_anchor = round(previous_anchor * 0.70 + detected.anchor * 0.30)
             else:
                 self._crossroad_confirm_frames = 1
                 self._crossroad_target = detected.target
                 self._crossroad_exit_row = detected.exit_row
-            if self._crossroad_confirm_frames >= 2:
-                return SceneState(
-                    "crossroad",
-                    detected.anchor,
-                    self._crossroad_target,
-                    self._crossroad_exit_row,
-                )
+                self._crossroad_anchor = detected.anchor
+            self._crossroad_clear_frames = 0
+            if self._crossroad_confirm_frames >= CROSSROAD_CONFIRM_FRAMES:
+                self._crossroad_lock_active = True
+                self._crossroad_lock_frames = 0
+            if self._crossroad_lock_active:
+                return self._locked_crossroad_scene(w)
             return SceneState("branch", detected.anchor)
 
-        if self._crossroad_confirm_frames > 0:
-            self._crossroad_confirm_frames -= 1
-        if self._crossroad_confirm_frames > 0 and self._crossroad_target is not None:
-            return SceneState(
-                "crossroad",
-                detected.anchor,
-                self._crossroad_target,
-                self._crossroad_exit_row,
-            )
+        if self._crossroad_lock_active:
+            self._crossroad_lock_frames += 1
+            if detected.name == "normal":
+                self._crossroad_clear_frames += 1
+            else:
+                self._crossroad_clear_frames = 0
+            minimum_hold_done = self._crossroad_lock_frames >= CROSSROAD_MIN_LOCK_FRAMES
+            clear_exit = self._crossroad_clear_frames >= CROSSROAD_CLEAR_FRAMES
+            blind_timeout = self._crossroad_lock_frames >= CROSSROAD_MAX_BLIND_FRAMES
+            if not (minimum_hold_done and clear_exit) and not blind_timeout:
+                return self._locked_crossroad_scene(w)
+            self._crossroad_lock_active = False
+
+        self._crossroad_confirm_frames = max(0, self._crossroad_confirm_frames - 1)
+        self._crossroad_clear_frames = 0
+        self._crossroad_lock_frames = 0
         self._crossroad_target = None
         self._crossroad_exit_row = -1
+        self._crossroad_anchor = None
         return detected
+
+    def _locked_crossroad_scene(self, w: int) -> SceneState:
+        return SceneState(
+            "crossroad",
+            _clamp(self._crossroad_anchor if self._crossroad_anchor is not None else w // 2, 0, w - 1),
+            _clamp(self._crossroad_target if self._crossroad_target is not None else w // 2, 0, w - 1),
+            max(0, self._crossroad_exit_row),
+        )
 
     def _reconstruct_single_edge_center(
         self,
@@ -242,7 +260,6 @@ class CarLineFitAlgorithm:
         targets: list[int | None] = [None] * h
         self._far_turn_hint = 0
         self._parallel_single_edge_active = False
-        self._hard_parallel_single_edge_active = False
         self._parallel_single_edge_start = 0
         near_start = (h * 2) // 5
         full_white_rows = sum(
@@ -276,11 +293,7 @@ class CarLineFitAlgorithm:
         start = h // 3
         left_missing = [False] * h
         right_missing = [False] * h
-        # Classify the whole visible edge so an entering bend (only part of the
-        # image clipped) can be distinguished from a stable full-height
-        # one-edge scene.  Reconstruction itself still starts in the control
-        # region below.
-        for row in range(h):
+        for row in range(start, h):
             if not edge_valid[row] or road_counts[row] < params.line_valid_min_width:
                 continue
             left_missing[row] = left_edge[row] <= 2 and right_edge[row] < w - 3
@@ -295,29 +308,14 @@ class CarLineFitAlgorithm:
             bend_knee = (h * 5) // 8
             parallel_start = (h * 48) // 100
             parallel_span = max(8, h // 10)
-            parallel_normal_half_width = w * SINGLE_EDGE_NORMAL_HALF_WIDTH_RATIO
+            parallel_half_width = w * 0.410
             dominant_missing_rows = max(sum(left_missing), sum(right_missing))
-            geometric_left_missing = sum(
-                left_edge[row] <= 2 and right_edge[row] < w - 3 for row in range(h)
-            )
-            geometric_right_missing = sum(
-                right_edge[row] >= w - 3 and left_edge[row] > 2 for row in range(h)
-            )
-            geometric_dominant = max(geometric_left_missing, geometric_right_missing)
-            geometric_opposite = min(geometric_left_missing, geometric_right_missing)
             dominant_turn_slope = left_turn_slope if use_left else right_turn_slope
             parallel_mode = (
                 dominant_missing_rows >= h // 2
                 and dominant_turn_slope >= 0.25
             )
-            normal_offset_mode = (
-                parallel_mode
-                and geometric_dominant < (h * 85) // 100
-                and geometric_opposite < h // 10
-            )
-            fixed_offset_mode = parallel_mode and geometric_opposite >= h // 10
             self._parallel_single_edge_active = parallel_mode
-            self._hard_parallel_single_edge_active = fixed_offset_mode
             self._parallel_single_edge_start = parallel_start
             if max_paired_run >= max(16, h // 8):
                 left_turn_slope = 0.0
@@ -327,25 +325,13 @@ class CarLineFitAlgorithm:
                 parallel_blend = min(
                     1.0, max(0.0, (row - parallel_start) / parallel_span)
                 ) if parallel_mode else 0.0
-                if normal_offset_mode:
-                    effective_half_width = (
-                        half_width[row] * (1.0 - parallel_blend)
-                        + parallel_normal_half_width * parallel_blend
-                    )
-                elif fixed_offset_mode:
-                    effective_half_width = (
-                        half_width[row] * (1.0 - parallel_blend)
-                        + w * 0.410 * parallel_blend
-                    )
-                else:
-                    effective_half_width = half_width[row]
+                effective_half_width = (
+                    half_width[row] * (1.0 - parallel_blend)
+                    + parallel_half_width * parallel_blend
+                )
                 if use_left and left_missing[row]:
                     anticipation = _single_edge_turn_offset(row, h, bend_knee, left_turn_slope, w)
                     anticipation *= 1.0 - parallel_blend
-                    if normal_offset_mode:
-                        slope = _local_edge_slope(right_edge, left_missing, row)
-                        normal_scale = (1.0 + slope * slope) ** 0.5
-                        effective_half_width *= 1.0 + parallel_blend * (normal_scale - 1.0)
                     parallel_center = right_edge[row] - effective_half_width
                     targets[row] = _clamp(round(parallel_center - anticipation), 0, w - 1)
                     center_line[row] = targets[row]
@@ -353,10 +339,6 @@ class CarLineFitAlgorithm:
                 elif use_right and right_missing[row]:
                     anticipation = _single_edge_turn_offset(row, h, bend_knee, right_turn_slope, w)
                     anticipation *= 1.0 - parallel_blend
-                    if normal_offset_mode:
-                        slope = _local_edge_slope(left_edge, right_missing, row)
-                        normal_scale = (1.0 + slope * slope) ** 0.5
-                        effective_half_width *= 1.0 + parallel_blend * (normal_scale - 1.0)
                     parallel_center = left_edge[row] + effective_half_width
                     targets[row] = _clamp(round(parallel_center + anticipation), 0, w - 1)
                     center_line[row] = targets[row]
@@ -1011,6 +993,58 @@ def _correct_crossroad_far(
             center_line[row] = _clamp(scene.anchor, left_edge[row], right_edge[row])
 
 
+def _enforce_locked_crossroad_straight(
+    center_line: list[int],
+    confidence: list[float],
+    scene: SceneState,
+    w: int,
+    h: int,
+) -> None:
+    """Replace branch-induced S bends with one robust straight crossing path."""
+    if scene.target is None or scene.exit_row < 0 or h < 2:
+        return
+
+    # Eight short band medians suppress isolated branch pulls while remaining
+    # cheap enough to reproduce on the microcontroller.
+    band_size = max(5, h // 8)
+    samples: list[tuple[float, float]] = []
+    for start in range(0, h, band_size):
+        values = sorted(center_line[start : min(h, start + band_size)])
+        if not values:
+            continue
+        samples.append((start + (len(values) - 1) * 0.5, float(values[len(values) // 2])))
+    if len(samples) < 2:
+        return
+
+    mean_row = sum(row for row, _ in samples) / len(samples)
+    mean_x = sum(x for _, x in samples) / len(samples)
+    denominator = sum((row - mean_row) ** 2 for row, _ in samples)
+    robust_slope = (
+        sum((row - mean_row) * (x - mean_x) for row, x in samples) / denominator
+        if denominator > 0.0
+        else 0.0
+    )
+    robust_intercept = mean_x - robust_slope * mean_row
+
+    exit_row = _clamp(scene.exit_row, 0, h - 2)
+    scene_slope = (scene.anchor - scene.target) / max(1, h - 1 - exit_row)
+    phase_start = max(1, h // 6)
+    phase_end = max(phase_start + 1, (h * 3) // 10)
+    scene_weight = max(
+        0.0,
+        min(1.0, (phase_end - exit_row) / (phase_end - phase_start)),
+    )
+    robust_at_exit = robust_intercept + robust_slope * exit_row
+    desired_at_exit = scene.target * scene_weight + robust_at_exit * (1.0 - scene_weight)
+    slope_weight = scene_weight * scene_weight
+    desired_slope = scene_slope * slope_weight + robust_slope * (1.0 - slope_weight)
+    desired_intercept = desired_at_exit - desired_slope * exit_row
+
+    for row in range(h):
+        center_line[row] = _clamp(round(desired_intercept + desired_slope * row), 0, w - 1)
+        confidence[row] = max(0.68, min(0.76, confidence[row]))
+
+
 def _lower_branch_confidence(confidence: list[float], center_line: list[int], scene: SceneState, w: int, h: int) -> None:
     top_limit = (h * 2) // 3
     pull_thresh = max(8, w // 16)
@@ -1171,62 +1205,8 @@ def _enforce_parallel_single_edge_path(
         target = targets[row]
         if target is None:
             continue
-        # Converge to the boundary-offset model without introducing a one-frame
-        # steering jump when the scene classifier changes mode.
-        target = _clamp(target, center_line[row] - 8, center_line[row] + 8)
         center_line[row] = _clamp(target, 0, w - 1)
         confidence[row] = 0.62
-
-
-def _enforce_single_edge_safety_corridor(
-    center_line: list[int],
-    left_edge: list[int],
-    right_edge: list[int],
-    confidence: list[float],
-    targets: list[int | None],
-    w: int,
-) -> None:
-    """Never let a reconstructed center approach or cross its observed edge."""
-    minimum_gap = max(4, round(w * SINGLE_EDGE_MIN_SAFE_GAP_RATIO))
-    count = min(len(center_line), len(left_edge), len(right_edge), len(targets))
-    # Far-entry targets use the same target array but are predictions, not a
-    # sustained one-edge control corridor.  Keep this hard safety projection
-    # in the middle/near control region only.
-    for row in range(count // 3, count):
-        if targets[row] is None:
-            continue
-        left_missing = left_edge[row] <= 2 and right_edge[row] < w - 3
-        right_missing = right_edge[row] >= w - 3 and left_edge[row] > 2
-        value = center_line[row]
-        if left_missing:
-            value = min(value, right_edge[row] - minimum_gap)
-        elif right_missing:
-            value = max(value, left_edge[row] + minimum_gap)
-        value = _clamp(value, 0, w - 1)
-        if value != center_line[row]:
-            confidence[row] = min(confidence[row], 0.58)
-            center_line[row] = value
-
-
-def _local_edge_slope(edge: list[int], missing_rows: list[bool], row: int) -> float:
-    """Estimate the local tangent used to convert normal width to x separation."""
-    # A broad window follows the bend trend without reacting to the pixel
-    # staircase and short notches in the detected boundary.
-    radius = 12
-    start = max(0, row - radius)
-    end = min(len(edge), row + radius + 1)
-    samples = [index for index in range(start, end) if missing_rows[index]]
-    if len(samples) < 3:
-        return 0.0
-    mean_row = sum(samples) / len(samples)
-    mean_x = sum(edge[index] for index in samples) / len(samples)
-    denominator = sum((index - mean_row) ** 2 for index in samples)
-    if denominator <= 0.0:
-        return 0.0
-    slope = sum(
-        (index - mean_row) * (edge[index] - mean_x) for index in samples
-    ) / denominator
-    return min(SINGLE_EDGE_NORMAL_SLOPE_LIMIT, abs(slope))
 
 
 def _visible_edge_turn_slope(edge: list[int], missing_rows: list[bool], positive: bool) -> float:
