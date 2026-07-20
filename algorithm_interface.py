@@ -1,0 +1,46 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Protocol
+
+from image_io import GrayImage
+
+
+@dataclass
+class AlgorithmParams:
+    image_width: int = 188
+    image_height: int = 120
+    otsu_block_count: int = 3
+    edge_search_win: int = 15
+    center_smooth_win: int = 3
+    outlier_thresh: int = 5
+    forward_weight_near: float = 0.6
+    near_rows: int = 40
+    line_valid_min_width: int = 10
+    white_is_road: bool = True
+
+
+@dataclass
+class LineFitResult:
+    width: int
+    height: int
+    left_edge: list[int]
+    right_edge: list[int]
+    center_line: list[int]
+    deviation: int
+    line_valid: bool
+    thresholds: list[int] = field(default_factory=list)
+    valid_rows: int = 0
+    center_visible_start: int = 0
+    left_edge_visible: list[bool] = field(default_factory=list)
+    right_edge_visible: list[bool] = field(default_factory=list)
+    scene_name: str = "normal"
+    target_column: int = -1
+    target_row: int = -1
+
+
+class LineAlgorithm(Protocol):
+    name: str
+
+    def process(self, gray: GrayImage, params: AlgorithmParams) -> LineFitResult:
+        """Return lane edges, center line and deviation for one grayscale frame."""

@@ -1,0 +1,5 @@
+PVC/
+exports/
+*pycache*/
+*.py[cod]
+*.bak
