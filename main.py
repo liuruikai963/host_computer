@@ -1,4 +1,4 @@
-﻿from __future__ import annotations
+from __future__ import annotations
 
 import csv
 import json
@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from algorithm_interface import AlgorithmParams, LineFitResult
-from algorithms import CarLineFitAlgorithm
+from algorithms import CarLineFitAlgorithm, MyCarLineFitAlgorithm
 from image_io import adapt_image, gray_to_ppm, list_bmp_files, list_image_groups, load_bmp_gray
 
 
@@ -25,7 +25,10 @@ class HostComputerApp(tk.Tk):
         self.minsize(1080, 680)
         self.configure(background="#edf0f1")
 
-        self.algorithm = CarLineFitAlgorithm()
+        self.algorithm = CarLineFitAlgorithm()       # 默认算法
+        self.algorithm_mycar = MyCarLineFitAlgorithm()
+        self.algorithm_var = tk.StringVar()           # UI 下拉框绑定的变量
+        self.algo_index = 0                           # 0=原始, 1=MyCar
         self.dataset_root = DEFAULT_DATASET if os.path.isdir(DEFAULT_DATASET) else APP_DIR
         self.groups: list[str] = []
         self.files: list[str] = []
@@ -181,6 +184,15 @@ class HostComputerApp(tk.Tk):
         ttk.Combobox(options, textvariable=self.adapt_mode_var, values=("stretch", "pad_crop", "original"), state="readonly", width=12).grid(row=0, column=1, sticky="ew")
         ttk.Checkbutton(options, text="白色为赛道", variable=self.white_is_road_var, command=self._refresh).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Checkbutton(options, text="显示识别线", variable=self.overlay_var, command=self._render).grid(row=2, column=0, columnspan=2, sticky="w")
+        ttk.Label(options, text="算法", style="Muted.TLabel").grid(row=3, column=0, sticky="w", pady=(8, 0))
+        self.algo_combo = ttk.Combobox(
+            options, textvariable=self.algorithm_var,
+            values=("PVC 原始算法", "MyCar 精简算法"),
+            state="readonly", width=18,
+        )
+        self.algo_combo.grid(row=3, column=1, sticky="ew", pady=(8, 0))
+        self.algo_combo.current(0)
+        self.algo_combo.bind("<<ComboboxSelected>>", lambda _e: self._switch_algorithm())
         options.columnconfigure(1, weight=1)
 
         params = ttk.LabelFrame(left, text="算法参数", padding=10)
@@ -266,6 +278,17 @@ class HostComputerApp(tk.Tk):
     def _on_weight_changed(self, _value: str) -> None:
         self.weight_text_var.set(f"{self.forward_weight_var.get():.0%}")
         self._refresh()
+
+    def _switch_algorithm(self) -> None:
+        """切换识别算法（PVC 原始 / MyCar 精简），重置状态并刷新当前帧。"""
+        idx = self.algo_combo.current()
+        self.algo_index = idx
+        if idx == 0:
+            self.algorithm = CarLineFitAlgorithm()
+        else:
+            self.algorithm = MyCarLineFitAlgorithm()
+        self.algorithm.reset()
+        self._load_current_frame()
 
     def _choose_dataset(self) -> None:
         folder = filedialog.askdirectory(initialdir=self.dataset_root, title="选择 PVC 数据集文件夹")
@@ -454,6 +477,10 @@ class HostComputerApp(tk.Tk):
     def _draw_control_boundary(
         self, image_x: int, image_y: int, display_width: int, source_height: int, scale: int
     ) -> None:
+        # MyCar 精简算法：全部行参与控制，不需要控制分界线
+        if self.algo_index == 1:
+            return
+
         near_rows = max(1, min(source_height, self.near_rows_var.get()))
         boundary_row = max(0, source_height - near_rows * 2)
         boundary_y = image_y + boundary_row * scale
@@ -494,8 +521,10 @@ class HostComputerApp(tk.Tk):
             ("左边界", "#ff3c3c"),
             ("右边界", "#288cff"),
             ("中线", "#1eff50"),
-            ("控制分界", "#f2b72f"),
         ]
+        # 原始算法才有"控制分界"概念
+        if self.algo_index == 0:
+            entries.append(("控制分界", "#f2b72f"))
         if self.annotation_visible_var.get() and (
             self.annotation_mode_var.get() or self._current_annotation()
         ):
@@ -804,9 +833,12 @@ class HostComputerApp(tk.Tk):
         self.frame_slider_var.set(self.current_index + 1)
         self.deviation_var.set(f"{self.result.deviation:+d} px")
         if self.result.line_valid:
-            self.valid_var.set(
-                "十字路口·直行" if self.result.scene_name == "crossroad" else "识别正常"
-            )
+            if self.algo_index == 0:
+                self.valid_var.set(
+                    "十字路口·直行" if self.result.scene_name == "crossroad" else "识别正常"
+                )
+            else:
+                self.valid_var.set("识别正常")
             self.valid_value.configure(bg="#e5f3eb", fg="#287248")
         else:
             self.valid_var.set("识别异常")

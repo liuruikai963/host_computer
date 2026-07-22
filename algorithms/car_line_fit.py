@@ -19,6 +19,20 @@ CROSSROAD_MIN_LOCK_FRAMES = 6
 CROSSROAD_CLEAR_FRAMES = 3
 CROSSROAD_MAX_BLIND_FRAMES = 24
 
+# 转弯提前检测参数
+TURN_ADVANCE_DETECT_SPAN = 8
+TURN_ADVANCE_MIN_CURVATURE = 0.08
+TURN_ADVANCE_WINDOW_EXPAND = 6
+# 单边激活提前量（降低阈值使转弯检测更早触发）
+SINGLE_EDGE_MIN_MISSING_ROWS = 5
+SINGLE_EDGE_PARALLEL_MIN_RATIO = 0.30
+# 转弯过渡区扩展
+TURN_TRANSITION_EXTRA_SPAN = 8
+# 中线连续性参数
+CENTER_MEDIAN_PRE_WINDOW = 5
+CENTER_GAP_INTERP_MAX = 3
+CENTER_CONTINUITY_MAX_STEP = 4
+
 
 @dataclass
 class SceneState:
@@ -50,6 +64,8 @@ class CarLineFitAlgorithm:
         self._far_turn_hint = 0
         self._parallel_single_edge_active = False
         self._parallel_single_edge_start = 0
+        self._impending_turn_level = 0.0
+        self._turn_transition_blend = 0.0
 
     def process(self, gray: GrayImage, params: AlgorithmParams) -> LineFitResult:
         h = len(gray)
@@ -80,6 +96,12 @@ class CarLineFitAlgorithm:
         _smooth_series(left_edge, params.center_smooth_win, params.outlier_thresh * 2)
         _smooth_series(right_edge, params.center_smooth_win, params.outlier_thresh * 2)
         center_line = [(left_edge[row] + right_edge[row]) // 2 for row in range(h)]
+
+        # Detect curvature in visible edges to prepare for upcoming turns
+        impending_turn = self._detect_impending_turn(
+            left_edge, right_edge, edge_valid, road_counts, w, h, params
+        )
+
         far_preview_allowed = (
             scene.name != "crossroad"
             and sum(len(row_candidates[row]) >= 2 for row in range((h * 2) // 3)) < 3
@@ -111,6 +133,7 @@ class CarLineFitAlgorithm:
             left_edge, right_edge, road_counts, confidence, w, h
         )
         _regularize_center_path(center_line, left_edge, right_edge, confidence)
+        _interpolate_center_gaps(center_line, confidence, left_edge, right_edge)
         predicted_far_rows = _constrain_far_prediction(center_line, left_edge, right_edge, confidence, w)
         predicted_far_rows = self._limit_predicted_far_temporal(
             center_line, confidence, predicted_far_rows, w
@@ -143,6 +166,7 @@ class CarLineFitAlgorithm:
             )
         if self._crossroad_lock_active and scene.name == "crossroad":
             _enforce_locked_crossroad_straight(center_line, confidence, scene, w, h)
+        _ensure_center_continuity(center_line, confidence, left_edge, right_edge)
         self._limit_center_temporal(center_line, confidence, w)
 
         center_visible_start = _center_road_visible_start(row_candidates, center_line, w, h, True)
@@ -244,6 +268,65 @@ class CarLineFitAlgorithm:
             max(0, self._crossroad_exit_row),
         )
 
+    def _detect_impending_turn(
+        self,
+        left_edge: list[int],
+        right_edge: list[int],
+        edge_valid: list[bool],
+        road_counts: list[int],
+        w: int,
+        h: int,
+        params: AlgorithmParams,
+    ) -> float:
+        """Detect curvature in the near/mid visible edges to predict an approaching turn.
+
+        Returns a turn level in [0.0, 1.0] where higher values indicate a stronger
+        impending turn. This allows gradual transition blending before edges go missing.
+        """
+        near_start = (h * 3) // 4
+        mid_start = h // 2
+        span = TURN_ADVANCE_DETECT_SPAN
+
+        if h - near_start < span * 2:
+            return 0.0
+
+        # Estimate curvature from visible dual-edge rows in near and mid zones.
+        curvatures: list[float] = []
+        for row in range(mid_start + span, h - span):
+            if not edge_valid[row] or not edge_valid[row - span]:
+                continue
+            if left_edge[row] <= 1 or right_edge[row] >= w - 2:
+                continue
+            if left_edge[row - span] <= 1 or right_edge[row - span] >= w - 2:
+                continue
+            current_center = (left_edge[row] + right_edge[row]) * 0.5
+            past_center = (left_edge[row - span] + right_edge[row - span]) * 0.5
+            center_shift = current_center - past_center
+            # Normalize by span to get per-row curvature estimate
+            curvatures.append(abs(center_shift) / span)
+
+        if len(curvatures) < 5:
+            return 0.0
+
+        curvatures.sort()
+        median_curvature = curvatures[len(curvatures) // 2]
+
+        if median_curvature < TURN_ADVANCE_MIN_CURVATURE:
+            level = 0.0
+        elif median_curvature < TURN_ADVANCE_MIN_CURVATURE * 2.5:
+            level = (median_curvature - TURN_ADVANCE_MIN_CURVATURE) / (TURN_ADVANCE_MIN_CURVATURE * 1.5)
+        else:
+            level = 1.0
+
+        # Smooth temporal transition
+        prev = self._impending_turn_level
+        if level > prev:
+            self._impending_turn_level = prev * 0.55 + level * 0.45
+        else:
+            self._impending_turn_level = prev * 0.75 + level * 0.25
+
+        return self._impending_turn_level
+
     def _reconstruct_single_edge_center(
         self,
         center_line: list[int],
@@ -299,20 +382,20 @@ class CarLineFitAlgorithm:
             left_missing[row] = left_edge[row] <= 2 and right_edge[row] < w - 3
             right_missing[row] = right_edge[row] >= w - 3 and left_edge[row] > 2
 
-        min_rows = max(8, h // 15)
+        min_rows = SINGLE_EDGE_MIN_MISSING_ROWS
         use_left = sum(left_missing) >= min_rows
         use_right = sum(right_missing) >= min_rows
         if use_left or use_right:
             left_turn_slope = _visible_edge_turn_slope(right_edge, left_missing, positive=True)
             right_turn_slope = _visible_edge_turn_slope(left_edge, right_missing, positive=False)
             bend_knee = (h * 5) // 8
-            parallel_start = (h * 48) // 100
-            parallel_span = max(8, h // 10)
+            parallel_start = (h * 42) // 100
+            parallel_span = max(12, h // 8) + TURN_TRANSITION_EXTRA_SPAN
             parallel_half_width = w * 0.410
             dominant_missing_rows = max(sum(left_missing), sum(right_missing))
             dominant_turn_slope = left_turn_slope if use_left else right_turn_slope
             parallel_mode = (
-                dominant_missing_rows >= h // 2
+                dominant_missing_rows >= int(h * SINGLE_EDGE_PARALLEL_MIN_RATIO)
                 and dominant_turn_slope >= 0.25
             )
             self._parallel_single_edge_active = parallel_mode
@@ -325,20 +408,25 @@ class CarLineFitAlgorithm:
                 parallel_blend = min(
                     1.0, max(0.0, (row - parallel_start) / parallel_span)
                 ) if parallel_mode else 0.0
+                # Incorporate early turn detection for additional pre-blending
+                turn_advance_blend = self._impending_turn_level * min(
+                    1.0, max(0.0, (row - start) / max(1, h - start))
+                )
+                effective_blend = max(parallel_blend, turn_advance_blend * 0.45)
                 effective_half_width = (
                     half_width[row] * (1.0 - parallel_blend)
                     + parallel_half_width * parallel_blend
                 )
                 if use_left and left_missing[row]:
                     anticipation = _single_edge_turn_offset(row, h, bend_knee, left_turn_slope, w)
-                    anticipation *= 1.0 - parallel_blend
+                    anticipation *= 1.0 - effective_blend
                     parallel_center = right_edge[row] - effective_half_width
                     targets[row] = _clamp(round(parallel_center - anticipation), 0, w - 1)
                     center_line[row] = targets[row]
                     confidence[row] = 0.62
                 elif use_right and right_missing[row]:
                     anticipation = _single_edge_turn_offset(row, h, bend_knee, right_turn_slope, w)
-                    anticipation *= 1.0 - parallel_blend
+                    anticipation *= 1.0 - effective_blend
                     parallel_center = left_edge[row] + effective_half_width
                     targets[row] = _clamp(round(parallel_center + anticipation), 0, w - 1)
                     center_line[row] = targets[row]
@@ -1546,6 +1634,7 @@ def _weighted_average(center_line: list[int], confidence: list[float], rows: ran
 
 
 def _relax_center_line(center_line: list[int], left_edge: list[int], right_edge: list[int], win: int) -> None:
+    """Edge-preserving bilateral-like relaxation that smooths while respecting boundaries."""
     h = len(center_line)
     if h < 3:
         return
@@ -1555,13 +1644,24 @@ def _relax_center_line(center_line: list[int], left_edge: list[int], right_edge:
     for row in range(h):
         start = max(0, row - radius)
         end = min(h, row + radius + 1)
-        avg = sum(original[start:end]) // (end - start)
+        # Collect neighbors whose values are close to the current value,
+        # suppressing the influence of distant outliers (bilateral-like).
+        current = original[row]
+        close_neighbors = [
+            original[r] for r in range(start, end)
+            if abs(original[r] - current) <= win * 3
+        ]
+        if len(close_neighbors) >= 2:
+            avg = sum(close_neighbors) // len(close_neighbors)
+        else:
+            avg = sum(original[start:end]) // (end - start)
         blended = (original[row] * 2 + avg) // 3
         relaxed[row] = _clamp(blended, left_edge[row], right_edge[row])
     center_line[:] = relaxed
 
 
 def _smooth_series(values: list[int], win: int, outlier_thresh: int) -> None:
+    """Median-based outlier replacement that preserves local trends better than mean."""
     h = len(values)
     if h < 3 or win <= 1:
         return
@@ -1570,9 +1670,79 @@ def _smooth_series(values: list[int], win: int, outlier_thresh: int) -> None:
     for row in range(1, h - 1):
         start = max(0, row - radius)
         end = min(h, row + radius + 1)
-        smoothed = sum(original[start:end]) // (end - start)
-        if values[row] > smoothed + outlier_thresh or values[row] < smoothed - outlier_thresh:
-            values[row] = smoothed
+        neighbors = sorted(original[start:end])
+        median_val = neighbors[len(neighbors) // 2]
+        if values[row] > median_val + outlier_thresh or values[row] < median_val - outlier_thresh:
+            # Use median of neighbors rather than mean — more robust to clustered noise
+            values[row] = median_val
+
+
+def _interpolate_center_gaps(
+    center_line: list[int],
+    confidence: list[float],
+    left_edge: list[int],
+    right_edge: list[int],
+) -> None:
+    """Fill short gaps in the center line by linear interpolation from valid neighbors."""
+    h = len(center_line)
+    max_gap = CENTER_GAP_INTERP_MAX
+    for row in range(1, h - 1):
+        if confidence[row] >= 0.40:
+            continue
+        # Find the nearest valid row above
+        above = row - 1
+        while above >= 0 and confidence[above] < 0.40:
+            above -= 1
+        # Find the nearest valid row below
+        below = row + 1
+        while below < h and confidence[below] < 0.40:
+            below += 1
+        if above < 0 or below >= h:
+            continue
+        gap = below - above
+        if gap > max_gap:
+            continue
+        # Linear interpolation
+        ratio = (row - above) / gap
+        interpolated = round(center_line[above] * (1.0 - ratio) + center_line[below] * ratio)
+        center_line[row] = _clamp(interpolated, left_edge[row], right_edge[row])
+        confidence[row] = max(confidence[row], 0.25)
+
+
+def _ensure_center_continuity(
+    center_line: list[int],
+    confidence: list[float],
+    left_edge: list[int],
+    right_edge: list[int],
+) -> None:
+    """Enforce a maximum per-row step to eliminate scattered/discontinuous segments."""
+    h = len(center_line)
+    max_step = CENTER_CONTINUITY_MAX_STEP
+    if h < 2:
+        return
+
+    # Forward pass: constrain from bottom (near) to top (far)
+    for row in range(1, h):
+        prev = center_line[row - 1]
+        current = center_line[row]
+        if abs(current - prev) > max_step:
+            # Blend toward previous row to maintain continuity
+            if current > prev:
+                center_line[row] = _clamp(prev + max_step, left_edge[row], right_edge[row])
+            else:
+                center_line[row] = _clamp(prev - max_step, left_edge[row], right_edge[row])
+            confidence[row] = min(confidence[row], 0.42)
+
+    # Backward pass: constrain from top to bottom
+    for row in range(h - 2, -1, -1):
+        prev = center_line[row + 1]
+        current = center_line[row]
+        if abs(current - prev) > max_step:
+            if current > prev:
+                center_line[row] = _clamp(prev + max_step, left_edge[row], right_edge[row])
+            else:
+                center_line[row] = _clamp(prev - max_step, left_edge[row], right_edge[row])
+            confidence[row] = min(confidence[row], 0.42)
 
 
 def _clamp(value: int, low: int, high: int) -> int:
