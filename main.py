@@ -25,10 +25,10 @@ class HostComputerApp(tk.Tk):
         self.minsize(1080, 680)
         self.configure(background="#edf0f1")
 
-        self.algorithm = CarLineFitAlgorithm()       # 默认算法
+        self.algorithm = MyCarLineFitAlgorithm()      # 默认使用 MyCar 算法
         self.algorithm_mycar = MyCarLineFitAlgorithm()
         self.algorithm_var = tk.StringVar()           # UI 下拉框绑定的变量
-        self.algo_index = 0                           # 0=原始, 1=MyCar
+        self.algo_index = 1                           # 0=原始, 1=MyCar
         self.dataset_root = DEFAULT_DATASET if os.path.isdir(DEFAULT_DATASET) else APP_DIR
         self.groups: list[str] = []
         self.files: list[str] = []
@@ -55,6 +55,13 @@ class HostComputerApp(tk.Tk):
         self.adapt_mode_var = tk.StringVar(value="stretch")
         self.white_is_road_var = tk.BooleanVar(value=True)
         self.overlay_var = tk.BooleanVar(value=True)
+        self.show_left_edge_var = tk.BooleanVar(value=True)
+        self.show_right_edge_var = tk.BooleanVar(value=True)
+        self.show_center_line_var = tk.BooleanVar(value=True)
+        self.show_left_longest_var = tk.BooleanVar(value=True)
+        self.show_right_longest_var = tk.BooleanVar(value=True)
+        self.show_cross_repair_var = tk.BooleanVar(value=True)
+        self.show_road_target_var = tk.BooleanVar(value=True)
 
         self.width_var = tk.IntVar(value=188)
         self.height_var = tk.IntVar(value=120)
@@ -74,7 +81,7 @@ class HostComputerApp(tk.Tk):
         self.valid_var = tk.StringVar(value="待识别")
         self.weight_text_var = tk.StringVar(value="60%")
         self.annotation_mode_var = tk.BooleanVar(value=False)
-        self.annotation_visible_var = tk.BooleanVar(value=True)
+        self.annotation_visible_var = tk.BooleanVar(value=False)
         self.annotation_status_var = tk.StringVar(value="开启后在图中按住左键绘制")
 
     def _configure_style(self) -> None:
@@ -184,14 +191,35 @@ class HostComputerApp(tk.Tk):
         ttk.Combobox(options, textvariable=self.adapt_mode_var, values=("stretch", "pad_crop", "original"), state="readonly", width=12).grid(row=0, column=1, sticky="ew")
         ttk.Checkbutton(options, text="白色为赛道", variable=self.white_is_road_var, command=self._refresh).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Checkbutton(options, text="显示识别线", variable=self.overlay_var, command=self._render).grid(row=2, column=0, columnspan=2, sticky="w")
-        ttk.Label(options, text="算法", style="Muted.TLabel").grid(row=3, column=0, sticky="w", pady=(8, 0))
+        line_options = ttk.Frame(options, style="Sidebar.TFrame", padding=(0, 6, 0, 2))
+        line_options.grid(row=3, column=0, columnspan=2, sticky="ew")
+        line_groups = (
+            ("边界", ("左边界", self.show_left_edge_var), ("右边界", self.show_right_edge_var)),
+            ("路径", ("中线", self.show_center_line_var), ("十字补线", self.show_cross_repair_var)),
+            ("最长白列", ("左侧", self.show_left_longest_var), ("右侧", self.show_right_longest_var)),
+            ("辅助", ("路口目标", self.show_road_target_var), None),
+        )
+        for row, (group, first, second) in enumerate(line_groups):
+            ttk.Label(line_options, text=group, style="Muted.TLabel", width=7).grid(
+                row=row, column=0, sticky="w", pady=1
+            )
+            ttk.Checkbutton(
+                line_options, text=first[0], variable=first[1], command=self._render
+            ).grid(row=row, column=1, sticky="w", padx=(4, 10), pady=1)
+            if second is not None:
+                ttk.Checkbutton(
+                    line_options, text=second[0], variable=second[1], command=self._render
+                ).grid(row=row, column=2, sticky="w", pady=1)
+        line_options.columnconfigure(1, weight=1, uniform="line_switch")
+        line_options.columnconfigure(2, weight=1, uniform="line_switch")
+        ttk.Label(options, text="算法", style="Muted.TLabel").grid(row=4, column=0, sticky="w", pady=(8, 0))
         self.algo_combo = ttk.Combobox(
             options, textvariable=self.algorithm_var,
-            values=("PVC 原始算法", "MyCar 精简算法"),
+            values=("PVC 原始算法", "MyCar算法"),
             state="readonly", width=18,
         )
-        self.algo_combo.grid(row=3, column=1, sticky="ew", pady=(8, 0))
-        self.algo_combo.current(0)
+        self.algo_combo.grid(row=4, column=1, sticky="ew", pady=(8, 0))
+        self.algo_combo.current(1)
         self.algo_combo.bind("<<ComboboxSelected>>", lambda _e: self._switch_algorithm())
         options.columnconfigure(1, weight=1)
 
@@ -517,11 +545,21 @@ class HostComputerApp(tk.Tk):
         )
 
     def _draw_legend(self) -> None:
-        entries = [
-            ("左边界", "#ff3c3c"),
-            ("右边界", "#288cff"),
-            ("中线", "#1eff50"),
-        ]
+        entries = []
+        if self.show_left_edge_var.get():
+            entries.append(("左边界", "#ff3c3c"))
+        if self.show_right_edge_var.get():
+            entries.append(("右边界", "#288cff"))
+        if self.show_center_line_var.get():
+            entries.append(("中线", "#1eff50"))
+        if self.result is not None and self.result.longest_white_left_col >= 0:
+            if self.show_left_longest_var.get():
+                entries.append(("左最长白列", "#ffc000"))
+            if self.show_right_longest_var.get():
+                entries.append(("右最长白列", "#b050ff"))
+        if (self.result is not None and self.result.cross_active
+                and self.show_cross_repair_var.get()):
+            entries.append(("十字补线", "#00a990"))
         # 原始算法才有"控制分界"概念
         if self.algo_index == 0:
             entries.append(("控制分界", "#f2b72f"))
@@ -529,7 +567,8 @@ class HostComputerApp(tk.Tk):
             self.annotation_mode_var.get() or self._current_annotation()
         ):
             entries.append(("人工中线", "#ff4fa3"))
-        if self.result is not None and self.result.scene_name == "crossroad":
+        if (self.result is not None and self.result.scene_name == "crossroad"
+                and self.show_road_target_var.get()):
             entries.append(("路口目标", "#00a990"))
         x0 = 14
         y0 = 14
@@ -787,6 +826,14 @@ class HostComputerApp(tk.Tk):
             return []
         points: list[tuple[int, int, tuple[int, int, int]]] = []
         center_start = self.result.center_visible_start
+
+        # 十字补线专用颜色（青色）
+        CROSS_COLOR = (0, 169, 144)
+
+        has_cross = (self.result.cross_active
+                     and self.result.cross_repaired_left
+                     and self.result.cross_repaired_right)
+
         for y in range(self.result.height):
             left = self.result.left_edge[y]
             right = self.result.right_edge[y]
@@ -799,18 +846,51 @@ class HostComputerApp(tk.Tk):
                 not self.result.right_edge_visible
                 or (y < len(self.result.right_edge_visible) and self.result.right_edge_visible[y])
             )
-            if left_visible:
-                points.append((left, y, (255, 60, 60)))
-            if right_visible:
-                points.append((right, y, (40, 140, 255)))
+
+            # 十字补线区域用青色，普通区域用红/蓝
+            is_left_repaired = (has_cross and y < len(self.result.cross_repaired_left)
+                                and self.result.cross_repaired_left[y])
+            is_right_repaired = (has_cross and y < len(self.result.cross_repaired_right)
+                                 and self.result.cross_repaired_right[y])
+            is_center_repaired = (has_cross and y < len(self.result.cross_repaired_center)
+                                  and self.result.cross_repaired_center[y])
+
+            show_left = ((is_left_repaired and self.show_cross_repair_var.get())
+                         or (not is_left_repaired and self.show_left_edge_var.get()))
+            show_right = ((is_right_repaired and self.show_cross_repair_var.get())
+                          or (not is_right_repaired and self.show_right_edge_var.get()))
+            if left_visible and show_left:
+                points.append((left, y, CROSS_COLOR if is_left_repaired else (255, 60, 60)))
+            if right_visible and show_right:
+                points.append((right, y, CROSS_COLOR if is_right_repaired else (40, 140, 255)))
             if y < center_start:
                 continue
-            points.append((center, y, (30, 255, 80)))
+            if is_center_repaired:
+                if not self.show_cross_repair_var.get():
+                    continue
+            elif not self.show_center_line_var.get():
+                continue
+            color = CROSS_COLOR if is_center_repaired else (30, 255, 80)
+            points.append((center, y, color))
             if 0 <= center - 1:
-                points.append((center - 1, y, (30, 255, 80)))
+                points.append((center - 1, y, color))
             if center + 1 < self.result.width:
-                points.append((center + 1, y, (30, 255, 80)))
+                points.append((center + 1, y, color))
+
+        # 最长白列是左右搜线的起始基准，用虚线避免遮挡边界和中线。
+        longest_cols = (
+            (self.result.longest_white_left_col, (255, 192, 0), self.show_left_longest_var.get()),
+            (self.result.longest_white_right_col, (176, 80, 255), self.show_right_longest_var.get()),
+        )
+        for column, color, enabled in longest_cols:
+            if enabled and 0 <= column < self.result.width:
+                for y in range(0, self.result.height, 3):
+                    points.append((column, y, color))
+                    if y + 1 < self.result.height:
+                        points.append((column, y + 1, color))
         if (
+            self.show_road_target_var.get()
+            and
             self.result.scene_name == "crossroad"
             and 0 <= self.result.target_column < self.result.width
             and 0 <= self.result.target_row < self.result.height
@@ -838,11 +918,20 @@ class HostComputerApp(tk.Tk):
                     "十字路口·直行" if self.result.scene_name == "crossroad" else "识别正常"
                 )
             else:
-                self.valid_var.set("识别正常")
+                if self.result.cross_active:
+                    self.valid_var.set("十字路口·已补线")
+                else:
+                    self.valid_var.set("识别正常")
             self.valid_value.configure(bg="#e5f3eb", fg="#287248")
         else:
             self.valid_var.set("识别异常")
             self.valid_value.configure(bg="#f9e7e9", fg="#a13a4b")
+        status_suffix = ""
+        if self.result is not None and self.result.cross_active:
+            cross_l = sum(self.result.cross_repaired_left) if self.result.cross_repaired_left else 0
+            cross_r = sum(self.result.cross_repaired_right) if self.result.cross_repaired_right else 0
+            cross_c = sum(self.result.cross_repaired_center) if self.result.cross_repaired_center else 0
+            status_suffix = f"  十字补线 L{cross_l} R{cross_r} C{cross_c}"
         self.status_var.set(
             f"原图 {original_w} x {original_h}    工作图 {self.result.width} x {self.result.height}    "
             f"有效行 {self.result.valid_rows}/{self.result.height}    "
@@ -850,6 +939,7 @@ class HostComputerApp(tk.Tk):
             f"边界可见 左{sum(self.result.left_edge_visible) if self.result.left_edge_visible else self.result.height} "
             f"右{sum(self.result.right_edge_visible) if self.result.right_edge_visible else self.result.height}    "
             f"Otsu {self.result.thresholds}"
+            + status_suffix
         )
         self._update_annotation_status()
 
@@ -917,5 +1007,3 @@ class HostComputerApp(tk.Tk):
 if __name__ == "__main__":
     app = HostComputerApp()
     app.mainloop()
-
-

@@ -3,3 +3,4 @@ exports/
 *pycache*/
 *.py[cod]
 *.bak
+.belt/

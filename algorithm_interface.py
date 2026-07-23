@@ -37,6 +37,12 @@ class LineFitResult:
     scene_name: str = "normal"
     target_column: int = -1
     target_row: int = -1
+    cross_repaired_left: list[bool] = field(default_factory=list)
+    cross_repaired_right: list[bool] = field(default_factory=list)
+    cross_repaired_center: list[bool] = field(default_factory=list)
+    cross_active: bool = False
+    longest_white_left_col: int = -1
+    longest_white_right_col: int = -1
 
 
 class LineAlgorithm(Protocol):
