@@ -43,6 +43,7 @@ class LineFitResult:
     cross_active: bool = False
     longest_white_left_col: int = -1
     longest_white_right_col: int = -1
+    cross_turn_points: list[tuple[int, int, str]] = field(default_factory=list)
 
 
 class LineAlgorithm(Protocol):

@@ -55,6 +55,7 @@ class HostComputerApp(tk.Tk):
         self.adapt_mode_var = tk.StringVar(value="stretch")
         self.white_is_road_var = tk.BooleanVar(value=True)
         self.overlay_var = tk.BooleanVar(value=True)
+        self.rotate_display_var = tk.BooleanVar(value=True)
         self.show_left_edge_var = tk.BooleanVar(value=True)
         self.show_right_edge_var = tk.BooleanVar(value=True)
         self.show_center_line_var = tk.BooleanVar(value=True)
@@ -62,6 +63,7 @@ class HostComputerApp(tk.Tk):
         self.show_right_longest_var = tk.BooleanVar(value=True)
         self.show_cross_repair_var = tk.BooleanVar(value=True)
         self.show_road_target_var = tk.BooleanVar(value=True)
+        self.show_cross_turn_points_var = tk.BooleanVar(value=True)
 
         self.width_var = tk.IntVar(value=188)
         self.height_var = tk.IntVar(value=120)
@@ -69,7 +71,7 @@ class HostComputerApp(tk.Tk):
         self.search_var = tk.IntVar(value=15)
         self.smooth_var = tk.IntVar(value=3)
         self.outlier_var = tk.IntVar(value=5)
-        self.near_rows_var = tk.IntVar(value=40)
+        self.near_rows_var = tk.IntVar(value=50)
         self.forward_weight_var = tk.DoubleVar(value=0.6)
         self.valid_width_var = tk.IntVar(value=10)
         self.frame_var = tk.StringVar(value="等待加载图像")
@@ -83,6 +85,11 @@ class HostComputerApp(tk.Tk):
         self.annotation_mode_var = tk.BooleanVar(value=False)
         self.annotation_visible_var = tk.BooleanVar(value=False)
         self.annotation_status_var = tk.StringVar(value="开启后在图中按住左键绘制")
+        # MCU 运动控制参数（从 config.c 同步）
+        self.mcu_cruise_speed = 13
+        self.mcu_k_steer = 0.25
+        self.mcu_curve_slow = 20
+        self.mcu_near_rows = 50
 
     def _configure_style(self) -> None:
         style = ttk.Style(self)
@@ -190,14 +197,19 @@ class HostComputerApp(tk.Tk):
         ttk.Label(options, text="显示适配", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
         ttk.Combobox(options, textvariable=self.adapt_mode_var, values=("stretch", "pad_crop", "original"), state="readonly", width=12).grid(row=0, column=1, sticky="ew")
         ttk.Checkbutton(options, text="白色为赛道", variable=self.white_is_road_var, command=self._refresh).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        ttk.Checkbutton(options, text="显示识别线", variable=self.overlay_var, command=self._render).grid(row=2, column=0, columnspan=2, sticky="w")
+        ttk.Checkbutton(
+            options, text="显示识别线", variable=self.overlay_var, command=self._render
+        ).grid(row=2, column=0, sticky="w")
+        ttk.Checkbutton(
+            options, text="旋转180°显示", variable=self.rotate_display_var, command=self._render
+        ).grid(row=2, column=1, sticky="w")
         line_options = ttk.Frame(options, style="Sidebar.TFrame", padding=(0, 6, 0, 2))
         line_options.grid(row=3, column=0, columnspan=2, sticky="ew")
         line_groups = (
             ("边界", ("左边界", self.show_left_edge_var), ("右边界", self.show_right_edge_var)),
             ("路径", ("中线", self.show_center_line_var), ("十字补线", self.show_cross_repair_var)),
             ("最长白列", ("左侧", self.show_left_longest_var), ("右侧", self.show_right_longest_var)),
-            ("辅助", ("路口目标", self.show_road_target_var), None),
+            ("辅助", ("路口目标", self.show_road_target_var), ("十字拐点", self.show_cross_turn_points_var)),
         )
         for row, (group, first, second) in enumerate(line_groups):
             ttk.Label(line_options, text=group, style="Muted.TLabel", width=7).grid(
@@ -295,6 +307,8 @@ class HostComputerApp(tk.Tk):
         self.bind("<Control-z>", lambda _e: self._undo_annotation())
         self.info = ttk.Label(viewer, textvariable=self.status_var, style="Muted.TLabel", anchor="w")
         self.info.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self.mcu_info = ttk.Label(viewer, style="Muted.TLabel", anchor="w")
+        self.mcu_info.grid(row=4, column=0, sticky="ew", pady=(2, 4))
 
     def _spin(self, parent: ttk.Frame, label: str, var: tk.Variable, frm: int, to: int, row: int) -> None:
         ttk.Label(parent, text=label, style="Muted.TLabel").grid(row=row, column=0, sticky="w")
@@ -436,17 +450,24 @@ class HostComputerApp(tk.Tk):
             return
         try:
             loaded = load_bmp_gray(self.files[self.current_index])
-            self.loaded_gray = adapt_image(
-                loaded.gray,
-                self.adapt_mode_var.get(),
-                self.width_var.get(),
-                self.height_var.get(),
-            )
+            self.loaded_gray = self._adapt_loaded_image(loaded.gray)
             self._process_loaded()
             self._render()
             self._update_status(loaded.original_width, loaded.original_height)
         except Exception as exc:
             messagebox.showerror("加载失败", str(exc))
+
+    def _adapt_loaded_image(self, gray: list[list[int]]) -> list[list[int]]:
+        """MyCar 将正常图片旋转180°，数组、算法和UI统一使用MCU方向。"""
+        width = self.width_var.get()
+        height = self.height_var.get()
+        if self.algo_index != 1:
+            return adapt_image(
+                gray, self.adapt_mode_var.get(), width, height)
+
+        mcu_rows = min(height, MyCarLineFitAlgorithm.simulation_height)
+        normal_image = adapt_image(gray, "stretch", width, mcu_rows)
+        return [row[::-1] for row in normal_image[::-1]]
 
     def _refresh(self) -> None:
         if not self.files:
@@ -478,38 +499,71 @@ class HostComputerApp(tk.Tk):
         if self.loaded_gray is None:
             return
         overlay = self._overlay_points() if self.overlay_var.get() else []
-        ppm = gray_to_ppm(self.loaded_gray, overlay)
+        display_gray = self._display_image(self.loaded_gray)
+        display_overlay = [
+            (*self._display_point(column, row, len(display_gray[0]), len(display_gray)), color)
+            for column, row, color in overlay
+        ]
+        ppm = gray_to_ppm(display_gray, display_overlay)
         self.photo = tk.PhotoImage(data=ppm, format="PPM")
 
         src_w = self.photo.width()
         src_h = self.photo.height()
         can_w = max(1, self.canvas.winfo_width())
         can_h = max(1, self.canvas.winfo_height())
-        scale = max(1, min(can_w // src_w, can_h // src_h))
+        show_legend = self.overlay_var.get() or (
+            self.annotation_visible_var.get()
+            and (self.annotation_mode_var.get() or self._current_annotation())
+        )
+        # 图例横向放在顶部；其余区域全部留给图像，避免浪费左右宽度。
+        legend_entries = self._legend_entries() if show_legend else []
+        legend_columns = max(1, (can_w - 28) // 145)
+        legend_rows = (
+            (len(legend_entries) + legend_columns - 1) // legend_columns
+            if legend_entries else 0
+        )
+        legend_space = 12 + legend_rows * 28 if legend_rows else 0
+        image_area_h = max(src_h, can_h - legend_space)
+        scale = max(1, min(can_w // src_w, image_area_h // src_h))
         display = self.photo.zoom(scale, scale)
         self.photo = display
         x = (can_w - src_w * scale) // 2
-        y = (can_h - src_h * scale) // 2
+        y = legend_space + (image_area_h - src_h * scale) // 2
         self.image_render_rect = (x, y, src_w, src_h, scale)
         self.canvas.create_image(x, y, image=self.photo, anchor="nw")
+        if self.overlay_var.get() and self.show_cross_turn_points_var.get():
+            self._draw_cross_turn_points(x, y, src_w, src_h, scale)
         if self.overlay_var.get() or self.annotation_mode_var.get():
             self._draw_control_boundary(x, y, src_w * scale, src_h, scale)
         if self.annotation_visible_var.get():
             self._draw_annotation(x, y, src_w, src_h, scale)
-        if self.overlay_var.get() or (
-            self.annotation_visible_var.get()
-            and (self.annotation_mode_var.get() or self._current_annotation())
-        ):
+        if show_legend:
             self._draw_legend()
+
+    def _display_image(self, gray: list[list[int]]) -> list[list[int]]:
+        """只转换主界面显示方向，不修改算法使用的 loaded_gray。"""
+        if not self.rotate_display_var.get():
+            return gray
+        return [row[::-1] for row in gray[::-1]]
+
+    def _display_point(
+        self, column: int, row: int, width: int, height: int
+    ) -> tuple[int, int]:
+        """把算法数组坐标转换为当前主界面的显示坐标。"""
+        if self.rotate_display_var.get():
+            return width - 1 - column, height - 1 - row
+        return column, row
 
     def _draw_control_boundary(
         self, image_x: int, image_y: int, display_width: int, source_height: int, scale: int
     ) -> None:
-        # MyCar 精简算法：全部行参与控制，不需要控制分界线
+        near_rows = max(1, min(source_height, self.near_rows_var.get()))
+
         if self.algo_index == 1:
+            # MyCar 的画面本身就是 MCU 的 70 行，不需要额外分割线。
             return
 
-        near_rows = max(1, min(source_height, self.near_rows_var.get()))
+        # 原始算法：控制分界线
         boundary_row = max(0, source_height - near_rows * 2)
         boundary_y = image_y + boundary_row * scale
         x2 = image_x + display_width
@@ -544,7 +598,47 @@ class HostComputerApp(tk.Tk):
             font=("Microsoft YaHei UI", 9, "bold"),
         )
 
-    def _draw_legend(self) -> None:
+    def _draw_cross_turn_points(
+        self, image_x: int, image_y: int, width: int, height: int, scale: int
+    ) -> None:
+        """用实心圆和准星显示差分法找到的拐点。"""
+        if self.result is None:
+            return
+        radius = max(8, scale * 3)
+        for column, row, label, _src in self.result.cross_turn_points:
+            if not (0 <= column < width and 0 <= row < height):
+                continue
+            column, row = self._display_point(column, row, width, height)
+            x = image_x + column * scale + scale // 2
+            y = image_y + row * scale + scale // 2
+            color = "#ff7a00" if label.startswith("左") else "#d92cff"
+
+            # 黑色外圈
+            self.canvas.create_oval(
+                x - radius, y - radius, x + radius, y + radius,
+                outline="#101820", width=6,
+            )
+            self.canvas.create_oval(
+                x - radius, y - radius, x + radius, y + radius,
+                fill=color, outline=color, width=3,
+            )
+            # 准星
+            self.canvas.create_line(x - radius - 4, y, x + radius + 4, y, fill=color, width=3)
+            self.canvas.create_line(x, y - radius - 4, x, y + radius + 4, fill=color, width=3)
+
+            text = label + " (d)"
+            text_x = x + radius + 6 if label.startswith("左") else x - radius - 6
+            anchor = "w" if label.startswith("左") else "e"
+            self.canvas.create_text(
+                text_x + 1, y + 1, text=text, fill="#101820", anchor=anchor,
+                font=("Microsoft YaHei UI", 10, "bold"),
+            )
+            self.canvas.create_text(
+                text_x, y, text=text, fill=color, anchor=anchor,
+                font=("Microsoft YaHei UI", 10, "bold"),
+            )
+
+    def _legend_entries(self) -> list[tuple[str, str]]:
         entries = []
         if self.show_left_edge_var.get():
             entries.append(("左边界", "#ff3c3c"))
@@ -560,6 +654,9 @@ class HostComputerApp(tk.Tk):
         if (self.result is not None and self.result.cross_active
                 and self.show_cross_repair_var.get()):
             entries.append(("十字补线", "#00a990"))
+        if (self.result is not None and self.result.cross_turn_points
+                and self.show_cross_turn_points_var.get()):
+            entries.append(("拐点(diff 差分法)", "#ff7a00"))
         # 原始算法才有"控制分界"概念
         if self.algo_index == 0:
             entries.append(("控制分界", "#f2b72f"))
@@ -570,11 +667,21 @@ class HostComputerApp(tk.Tk):
         if (self.result is not None and self.result.scene_name == "crossroad"
                 and self.show_road_target_var.get()):
             entries.append(("路口目标", "#00a990"))
+        return entries
+
+    def _draw_legend(self) -> None:
+        entries = self._legend_entries()
+        if not entries:
+            return
+
         x0 = 14
-        y0 = 14
-        row_h = 22
-        width = 118
-        height = 12 + row_h * len(entries)
+        y0 = 6
+        item_w = 145
+        row_h = 28
+        columns = max(1, (max(1, self.canvas.winfo_width()) - 28) // item_w)
+        rows = (len(entries) + columns - 1) // columns
+        width = min(columns, len(entries)) * item_w
+        height = rows * row_h
         self.canvas.create_rectangle(
             x0,
             y0,
@@ -584,10 +691,13 @@ class HostComputerApp(tk.Tk):
             outline="#b8c8cb",
         )
         for i, (label, color) in enumerate(entries):
-            y = y0 + 14 + i * row_h
-            self.canvas.create_line(x0 + 12, y, x0 + 36, y, fill=color, width=4)
+            column = i % columns
+            row = i // columns
+            item_x = x0 + column * item_w
+            y = y0 + row * row_h + row_h // 2
+            self.canvas.create_line(item_x + 12, y, item_x + 42, y, fill=color, width=4)
             self.canvas.create_text(
-                x0 + 46,
+                item_x + 50,
                 y,
                 text=label,
                 fill="#2a3b43",
@@ -602,6 +712,7 @@ class HostComputerApp(tk.Tk):
         coords: list[int] = []
         for row, column in sorted(points.items()):
             if 0 <= row < height and 0 <= column < width:
+                column, row = self._display_point(column, row, width, height)
                 coords.extend((image_x + column * scale + scale // 2, image_y + row * scale + scale // 2))
         if len(coords) < 2:
             return
@@ -667,6 +778,9 @@ class HostComputerApp(tk.Tk):
         row = (canvas_y - image_y) // scale
         if column < 0 or column >= width or row < 0 or row >= height:
             return None
+        if self.rotate_display_var.get():
+            column = width - 1 - column
+            row = height - 1 - row
         return int(column), int(row)
 
     def _set_annotation_segment(self, start: tuple[int, int], end: tuple[int, int]) -> None:
@@ -859,9 +973,10 @@ class HostComputerApp(tk.Tk):
                          or (not is_left_repaired and self.show_left_edge_var.get()))
             show_right = ((is_right_repaired and self.show_cross_repair_var.get())
                           or (not is_right_repaired and self.show_right_edge_var.get()))
-            if left_visible and show_left:
+            # 原始无效行隐藏；十字算法生成的补线不受原始可见范围限制。
+            if (left_visible or is_left_repaired) and show_left:
                 points.append((left, y, CROSS_COLOR if is_left_repaired else (255, 60, 60)))
-            if right_visible and show_right:
+            if (right_visible or is_right_repaired) and show_right:
                 points.append((right, y, CROSS_COLOR if is_right_repaired else (40, 140, 255)))
             if y < center_start:
                 continue
@@ -926,6 +1041,11 @@ class HostComputerApp(tk.Tk):
         else:
             self.valid_var.set("识别异常")
             self.valid_value.configure(bg="#f9e7e9", fg="#a13a4b")
+        self.mcu_info.configure(text=
+            f"MCU: speed={self.mcu_cruise_speed}  k={self.mcu_k_steer}  "
+            f"slow={self.mcu_curve_slow}  near_rows={self.mcu_near_rows}"
+            f"  |  上位机 near_rows={self.near_rows_var.get()}"
+        )
         status_suffix = ""
         if self.result is not None and self.result.cross_active:
             cross_l = sum(self.result.cross_repaired_left) if self.result.cross_repaired_left else 0
@@ -967,7 +1087,7 @@ class HostComputerApp(tk.Tk):
             writer.writerow(["file", "deviation", "line_valid", "valid_rows", "center_visible_rows", "thresholds"])
             for path in self.files:
                 loaded = load_bmp_gray(path)
-                gray = adapt_image(loaded.gray, self.adapt_mode_var.get(), self.width_var.get(), self.height_var.get())
+                gray = self._adapt_loaded_image(loaded.gray)
                 result = self.algorithm.process(gray, params)
                 writer.writerow([
                     path,
