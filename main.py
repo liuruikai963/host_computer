@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 from algorithm_interface import AlgorithmParams, LineFitResult
 from algorithms import CarLineFitAlgorithm, MyCarLineFitAlgorithm
 from image_io import adapt_image, gray_to_ppm, list_bmp_files, list_image_groups, load_bmp_gray
+from sd_record_window import SDRecordWindow
 
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -48,6 +49,10 @@ class HostComputerApp(tk.Tk):
         self._configure_style()
         self._build_ui()
         self._load_groups()
+
+    def _open_sd_record(self) -> None:
+        """打开 MCU SD 训练记录的串口接收和逐帧回放窗口。"""
+        SDRecordWindow(self)
 
     def _build_vars(self) -> None:
         self.group_var = tk.StringVar()
@@ -130,6 +135,7 @@ class HostComputerApp(tk.Tk):
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(1, weight=1)
         ttk.Label(header, text="赛道识别工作台", style="HeaderTitle.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Button(header, text="SD 记录回放", style="Primary.TButton", command=self._open_sd_record).grid(row=0, column=1, rowspan=2, sticky="e", padx=12)
         ttk.Label(header, text="视觉拟合 · 参数调试 · 数据导出", style="HeaderSub.TLabel").grid(row=1, column=0, sticky="w", pady=(1, 0))
         ttk.Label(header, text="PVC 赛道算法", style="HeaderMeta.TLabel", padding=(10, 4)).grid(row=0, column=2, rowspan=2, sticky="e")
 
