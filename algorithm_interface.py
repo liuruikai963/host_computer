@@ -41,6 +41,8 @@ class LineFitResult:
     cross_repaired_right: list[bool] = field(default_factory=list)
     cross_repaired_center: list[bool] = field(default_factory=list)
     cross_active: bool = False
+    road_slope: float | None = None
+    slope_fit_rows: int = 0
     longest_white_left_col: int = -1
     longest_white_right_col: int = -1
     cross_turn_points: list[tuple[int, int, str]] = field(default_factory=list)

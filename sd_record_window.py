@@ -59,7 +59,7 @@ class SDRecordWindow(tk.Toplevel):
         self.stop_event = threading.Event(); self.receiving = False
         self.header = None; self.frames: list[bytes] = []; self.current = 0; self.playing = False; self.photo = None
         self._updating_slider = False
-        self.port_var = tk.StringVar(); self.baud_var = tk.StringVar(value="921600"); self.name_var = tk.StringVar(value="run")
+        self.port_var = tk.StringVar(); self.baud_var = tk.StringVar(value="460800"); self.name_var = tk.StringVar(value="run")
         self.output_var = tk.StringVar(value=os.path.join(os.path.dirname(__file__), "sd_records"))
         self.status_var = tk.StringVar(value="选择串口后点击开始接收，再在 MCU 的 SD Card → Playback 中执行发送")
         self.progress_var = tk.StringVar(value="0 / 0 帧  ·  0 B/s  ·  CRC 正确 0，错误 0")

@@ -25,7 +25,7 @@ class MyCarLineFitAlgorithm:
     return_line_jump = 20
     return_line_min_valid = 3
     upper_cross_fit_points = 8
-    upper_cross_stop_valid_rows = 3
+    upper_cross_stop_valid_rows = 5
     upper_cross_pair_row_diff = 30
 
     def __init__(self) -> None:
@@ -84,11 +84,15 @@ class MyCarLineFitAlgorithm:
     # ─── 最长白列搜线法 ─────────────────────────────────────────
     @staticmethod
     def _scan_edges(binary: list[list[int]], h: int, w: int, thresh: int):
-        """最长白列搜线法（与 MCU 逻辑一致）
+        """最长白列搜线法（与 MCU 当前逻辑一致）
 
         第一步：每列从MCU row0向远处数连续白点
         第二步：找左右最长白列（确定近车端赛道范围）
-        第三步：逐行用「白→黑跳变」在最长白列范围内找边界
+        第三步：逐行用「白→黑跳变」找左右边界
+
+        左右约定（小车视角，与 MCU 一致，调用方无需再交换）：
+          left  = 小车左边界 = 数组大列号侧，兜底 w-1
+          right = 小车右边界 = 数组小列号侧，兜底 0
         """
         mid = w // 2
 
@@ -103,17 +107,18 @@ class MyCarLineFitAlgorithm:
                     break
             col_white_count[col] = cnt
 
-        # 第二步：左最长白列（左→右）、右最长白列（右→左）
+        # 第二步：左最长白列（小车左=数组大列号侧）：右→左扫描，取右侧最长白列。
         left_max_count = 0
         left_max_col = mid
-        for col in range(w):
+        for col in range(w - 1, -1, -1):
             if col_white_count[col] > left_max_count:
                 left_max_count = col_white_count[col]
                 left_max_col = col
 
+        # 右最长白列（小车右=数组小列号侧）：左→右扫描，取左侧最长白列。
         right_max_count = 0
         right_max_col = mid
-        for col in range(w - 1, -1, -1):
+        for col in range(w):
             if col_white_count[col] > right_max_count:
                 right_max_count = col_white_count[col]
                 right_max_col = col
@@ -132,40 +137,41 @@ class MyCarLineFitAlgorithm:
         valid_count = 0
 
         for row in range(h):
-            left = 0
-            right = w - 1
+            left = w - 1
+            right = 0
             found_left = False
             found_right = False
             boundary_left = 0
             boundary_right = 0
 
-            # 左侧只在左最长白列连续覆盖范围内搜线。
+            # 小车左边界：从左最长白列(数组大列号侧)向右搜索白→黑跳变。
             if row < left_valid_end:
-                for col in range(left_max_col, 0, -1):
-                    if binary[row][col] > thresh and binary[row][col - 1] <= thresh:
+                for col in range(left_max_col, w - 1):
+                    if binary[row][col] > thresh and binary[row][col + 1] <= thresh:
                         left = col
                         found_left = True
                         boundary_left = 1
                         break
             if not found_left:
-                # 没有真实跳变时以屏幕左侧兜底，但边界标志仍保持丢线。
-                left = 0
+                # 没有真实跳变时以屏幕最右(w-1)兜底，但边界标志仍保持丢线。
+                left = w - 1
                 found_left = True
 
-            # 右侧独立使用右最长白列范围。
+            # 小车右边界：从右最长白列(数组小列号侧)向左搜索白→黑跳变。
             if row < right_valid_end:
-                for col in range(right_max_col, w - 1):
-                    if binary[row][col] > thresh and binary[row][col + 1] <= thresh:
+                for col in range(right_max_col, 0, -1):
+                    if binary[row][col] > thresh and binary[row][col - 1] <= thresh:
                         right = col
                         found_right = True
                         boundary_right = 1
                         break
             if not found_right:
-                # 没有真实跳变时以屏幕右侧兜底，但边界标志仍保持丢线。
-                right = w - 1
+                # 没有真实跳变时以屏幕最左(0)兜底，但边界标志仍保持丢线。
+                right = 0
                 found_right = True
 
-            if found_left and found_right and right > left:
+            # 小车视角下 left(数组大列号) > right(数组小列号)。
+            if found_left and found_right and left > right:
                 left_edge[row] = left
                 right_edge[row] = right
                 center_line[row] = (left + right) // 2
@@ -230,42 +236,6 @@ class MyCarLineFitAlgorithm:
 
     # ─── 十字路口：四拐点检测与补线 ──────────────────────────────
     @staticmethod
-    def _find_left_down(edge: list[int], valid: list[int], h: int, w: int) -> int:
-        if h < 4:
-            return -1
-        # 模拟测试：暂时取消近处 row0、row1、row3 必须同时有效的入口限制，
-        # 让后续逐行差分条件自行判断左下拐点。
-        # if not valid[0] or not valid[1] or not valid[3]:
-        #     return -1
-        for i in range(1, h - 2):
-            if (abs(edge[i] - edge[i - 1]) < 5
-                    and abs(edge[i + 1] - edge[i]) < 5
-                    and edge[i + 2] - edge[i + 1] > 3
-                    and valid[i + 1]
-                    and edge[i + 1] < w - 8
-                    and i + 1 < 57):  # 搜索范围：row0~56
-                return i + 1
-        return -1
-
-    @staticmethod
-    def _find_right_down(edge: list[int], valid: list[int], h: int) -> int:
-        if h < 4:
-            return -1
-        # 模拟测试：暂时取消近处 row0、row1、row3 必须同时有效的入口限制，
-        # 让后续逐行差分条件自行判断右下拐点。
-        # if not valid[0] or not valid[1] or not valid[3]:
-        #     return -1
-        for i in range(1, h - 2):
-            if (abs(edge[i] - edge[i - 1]) < 5
-                    and abs(edge[i + 1] - edge[i]) < 5
-                    and edge[i + 2] - edge[i + 1] < -3
-                    and valid[i + 1]
-                    and edge[i + 1] > 2
-                    and i + 1 < 57):  # 搜索范围：row0~56
-                return i + 1
-        return -1
-
-    @staticmethod
     def _find_left_up(
         edge: list[int], valid: list[int], h: int, w: int, down_y: int
     ) -> int:
@@ -293,6 +263,39 @@ class MyCarLineFitAlgorithm:
                 return i
         return -1
 
+    # ─── 反向搜索下拐点（从上拐点向近处）────────────────────
+    @staticmethod
+    def _find_left_down_from_up(
+        edge: list[int], valid: list[int], h: int, w: int, up: int
+    ) -> int:
+        """从上拐点向上拐点近处反向找左下拐点（范围 [0, up)）。"""
+        if up <= 0:
+            return -1
+        for i in range(up - 1, 0, -1):
+            if (abs(edge[i] - edge[i - 1]) < 5
+                    and abs(edge[i + 1] - edge[i]) < 5
+                    and edge[i + 2] - edge[i + 1] > 3
+                    and valid[i + 1]
+                    and edge[i + 1] < w - 8):
+                return i + 1
+        return -1
+
+    @staticmethod
+    def _find_right_down_from_up(
+        edge: list[int], valid: list[int], h: int, up: int
+    ) -> int:
+        """从上拐点向上拐点近处反向找右下拐点（范围 [0, up)）。"""
+        if up <= 0:
+            return -1
+        for i in range(up - 1, 0, -1):
+            if (abs(edge[i] - edge[i - 1]) < 5
+                    and abs(edge[i + 1] - edge[i]) < 5
+                    and edge[i + 2] - edge[i + 1] < -3
+                    and valid[i + 1]
+                    and edge[i + 1] > 2):
+                return i + 1
+        return -1
+
     @classmethod
     def _find_cross_turn_points(
         cls,
@@ -302,18 +305,51 @@ class MyCarLineFitAlgorithm:
         right_valid: list[int],
         h: int,
         w: int,
-    ) -> tuple[int, int, int, int, str, str, str, str]:
-        """返回四个差分拐点；未被差分找到的点保持 -1。"""
-        left_down = cls._find_left_down(left, left_valid, h, w)
-        right_down = cls._find_right_down(right, right_valid, h)
-        left_up = cls._find_left_up(left, left_valid, h, w, left_down)
-        right_up = cls._find_right_up(right, right_valid, h, right_down)
+    ) -> list[tuple[int, int, int, int, str, str, str, str]]:
+        """返回四个差分拐点；未被差分找到的点保持 -1。
 
-        ld_src = "diff" if left_down >= 0 else "none"
-        lu_src = "diff" if left_up >= 0 else "none"
-        rd_src = "diff" if right_down >= 0 else "none"
-        ru_src = "diff" if right_up >= 0 else "none"
-        return left_down, left_up, right_down, right_up, ld_src, lu_src, rd_src, ru_src
+        顺序：先找上拐点（无依赖），再从每个上拐点向近处反向找下拐点。
+        """
+        left_ups = [
+            i for i in range(1, h - 2)
+            if (left[i] - left[i - 1] < -3
+                and abs(left[i + 1] - left[i]) < 4
+                and abs(left[i + 2] - left[i + 1]) < 4
+                and left_valid[i] and left[i] < w - 7)
+        ]
+        right_ups = [
+            i for i in range(1, h - 2)
+            if (right[i] - right[i - 1] > 3
+                and abs(right[i + 1] - right[i]) < 4
+                and abs(right[i + 2] - right[i + 1]) < 4
+                and right_valid[i] and right[i] > 2)
+        ]
+
+        groups = []
+        left_index = 0
+        right_index = 0
+        while left_index < len(left_ups) and right_index < len(right_ups):
+            left_up = left_ups[left_index]
+            right_up = right_ups[right_index]
+            if abs(left_up - right_up) > cls.upper_cross_pair_row_diff:
+                if left_up < right_up:
+                    left_index += 1
+                else:
+                    right_index += 1
+                continue
+
+            left_down = cls._find_left_down_from_up(
+                left, left_valid, h, w, left_up)
+            right_down = cls._find_right_down_from_up(
+                right, right_valid, h, right_up)
+            groups.append((
+                left_down, left_up, right_down, right_up,
+                "diff" if left_down >= 0 else "none", "diff",
+                "diff" if right_down >= 0 else "none", "diff",
+            ))
+            left_index += 1
+            right_index += 1
+        return groups
 
     @staticmethod
     def _fit_four_points(
@@ -351,6 +387,22 @@ class MyCarLineFitAlgorithm:
         b = (count * syx - sy * sx) / denominator
         a = (sx - b * sy) / count
         return b, a
+
+    @staticmethod
+    def _fit_center_slope(center: list[int], point_count: int) -> float | None:
+        """Match MCU LeastSquaresFit(): center = slope * row + intercept."""
+        if point_count < 2 or point_count > len(center):
+            return None
+        rows = range(point_count)
+        count = float(point_count)
+        sum_row = float(sum(rows))
+        sum_center = float(sum(center[row] for row in rows))
+        sum_row_sq = float(sum(row * row for row in rows))
+        sum_row_center = float(sum(row * center[row] for row in rows))
+        denominator = count * sum_row_sq - sum_row * sum_row
+        if denominator <= 0.01:
+            return None
+        return (count * sum_row_center - sum_row * sum_center) / denominator
 
     @staticmethod
     def _find_upper_repair_start(
@@ -474,9 +526,10 @@ class MyCarLineFitAlgorithm:
         """用十字近端真实左右边界中点拟合，并向四拐点之间延伸。"""
         samples: list[tuple[float, float]] = []
         # MCU row0=近车；只取十字入口start之前的真实中点，保证近端连续。
+        # 小车视角下 left(大列号) > right(小列号)，宽度取绝对值。
         for row in range(0, start):
             if (left_valid[row] and right_valid[row]
-                    and right[row] - left[row] < w * 3 // 4):
+                    and abs(right[row] - left[row]) < w * 3 // 4):
                 samples.append((float(row), (left[row] + right[row]) * 0.5))
         if len(samples) < 6:
             return False
@@ -608,55 +661,61 @@ class MyCarLineFitAlgorithm:
         # 2. Otsu 阈值
         threshold = self._otsu_threshold(filtered, h, w)
 
-        # 3. 左右寻线
-        (array_left, array_right, mcu_center, array_left_ok, array_right_ok,
-         valid_count, array_left_max_col, array_right_max_col,
-         array_left_max_count, array_right_max_count) = \
+        # 3. 左右寻线。搜线函数内部已按小车视角镜像处理（与 MCU 一致）：
+        #    left  = 小车左边界 = 数组大列号侧，兜底 w-1
+        #    right = 小车右边界 = 数组小列号侧，兜底 0
+        #    结果直接就是小车视角，无需再交换。
+        (mcu_left, mcu_right, mcu_center, mcu_left_ok, mcu_right_ok,
+         valid_count, left_max_col, right_max_col,
+         left_max_count, right_max_count) = \
             self._scan_edges(filtered, h, w, threshold)
 
-        # 摄像头物理旋转180°后，数组左右与小车实际左右相反：
-        # 数组高列坐标侧是小车左侧，低列坐标侧是小车右侧。
-        mcu_left = array_right
-        mcu_right = array_left
-        mcu_left_ok = array_right_ok
-        mcu_right_ok = array_left_ok
-        left_max_col = array_right_max_col
-        right_max_col = array_left_max_col
-        left_max_count = array_right_max_count
-        right_max_count = array_left_max_count
-
         # 4. 十字检测和补线。
-        # 此处所有数组均为 MCU 原生坐标：row0=近车，col0=摄像头数组左侧。
-        corners = self._find_cross_turn_points(
+        # 此处所有数组均为小车视角：row0=近车，left=小车左(数组大列号侧)、right=小车右(数组小列号侧)。
+        corner_groups = self._find_cross_turn_points(
             mcu_left, mcu_right, mcu_left_ok, mcu_right_ok, h, w)
-        ld, lu, rd, ru, ld_src, lu_src, rd_src, ru_src = corners
-        corner_vals = (ld, lu, rd, ru)
 
         # 拐点的横坐标取补线前的真实边界，避免拟合后圆圈位置被覆盖。
         turn_points: list[tuple[int, int, str, str]] = []
         # UI直接显示MCU数组，拐点坐标和名称都不需要转换。
-        corner_specs = (
-            (ld, mcu_left, "左下", ld_src),
-            (lu, mcu_left, "左上", lu_src),
-            (rd, mcu_right, "右下", rd_src),
-            (ru, mcu_right, "右上", ru_src),
-        )
-        for mcu_row, edge, label, src in corner_specs:
-            if 0 <= mcu_row < h:
-                turn_points.append((
-                    edge[mcu_row],
-                    display_top + mcu_row,
-                    label,
-                    src,
-                ))
+        for group_index, group in enumerate(corner_groups, start=1):
+            ld, lu, rd, ru, ld_src, lu_src, rd_src, ru_src = group
+            suffix = "" if len(corner_groups) == 1 else str(group_index)
+            corner_specs = (
+                (ld, mcu_left, "左下" + suffix, ld_src),
+                (lu, mcu_left, "左上" + suffix, lu_src),
+                (rd, mcu_right, "右下" + suffix, rd_src),
+                (ru, mcu_right, "右上" + suffix, ru_src),
+            )
+            for mcu_row, edge, label, src in corner_specs:
+                if 0 <= mcu_row < h:
+                    turn_points.append((
+                        edge[mcu_row],
+                        display_top + mcu_row,
+                        label,
+                        src,
+                    ))
 
-        (cross_active, repaired_left_mcu, repaired_right_mcu,
-         repaired_center_mcu) = self._repair_cross(
-            mcu_left, mcu_right, mcu_center,
-            mcu_left_ok, mcu_right_ok, corner_vals,
-            (ld_src, lu_src, rd_src, ru_src), h, w)
+        cross_active = False
+        repaired_left_mcu = [False] * h
+        repaired_right_mcu = [False] * h
+        repaired_center_mcu = [False] * h
+        for group in corner_groups:
+            group_active, group_left, group_right, group_center = self._repair_cross(
+                mcu_left, mcu_right, mcu_center,
+                mcu_left_ok, mcu_right_ok, group[:4], group[4:], h, w)
+            cross_active = cross_active or group_active
+            for row in range(h):
+                repaired_left_mcu[row] |= group_left[row]
+                repaired_right_mcu[row] |= group_right[row]
+                repaired_center_mcu[row] |= group_center[row]
 
         # 5. 普通弯道归线：十字帧保持十字补线结果，不执行普通归线。
+        # Match MCU road classification: include cross repair, exclude
+        # ordinary return-line repair, and fit only the common valid range.
+        slope_fit_rows = min(h, left_max_count, right_max_count)
+        road_slope = self._fit_center_slope(mcu_center, slope_fit_rows)
+
         returned_left_mcu = [False] * h
         returned_right_mcu = [False] * h
         if not cross_active:
@@ -740,6 +799,8 @@ class MyCarLineFitAlgorithm:
             cross_repaired_right=repaired_right,
             cross_repaired_center=repaired_center,
             cross_active=cross_active,
+            road_slope=road_slope,
+            slope_fit_rows=slope_fit_rows,
             longest_white_left_col=left_max_col,
             longest_white_right_col=right_max_col,
             cross_turn_points=turn_points,

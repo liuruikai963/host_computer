@@ -85,6 +85,11 @@ class HostComputerApp(tk.Tk):
         self.frame_slider_var = tk.DoubleVar(value=1)
         self.play_speed_var = tk.StringVar(value="1.0x")
         self.deviation_var = tk.StringVar(value="-- px")
+        self.road_type_var = tk.StringVar(value="等待识别")
+        self.road_slope_var = tk.StringVar(value="斜率：--")
+        self.road_fit_rows_var = tk.StringVar(value="拟合行：--")
+        self.road_short_threshold_var = tk.DoubleVar(value=0.20)
+        self.road_curve_threshold_var = tk.DoubleVar(value=0.75)
         self.valid_var = tk.StringVar(value="待识别")
         self.weight_text_var = tk.StringVar(value="60%")
         self.annotation_mode_var = tk.BooleanVar(value=False)
@@ -148,7 +153,7 @@ class HostComputerApp(tk.Tk):
         left.grid(row=0, column=0, sticky="nsew")
         left.grid_propagate(False)
         left.columnconfigure(0, weight=1)
-        left.rowconfigure(6, weight=1)
+        left.rowconfigure(7, weight=1)
 
         viewer = ttk.Frame(content, style="Workspace.TFrame", padding=(0, 14, 14, 14))
         viewer.grid(row=0, column=1, sticky="nsew")
@@ -241,8 +246,35 @@ class HostComputerApp(tk.Tk):
         self.algo_combo.bind("<<ComboboxSelected>>", lambda _e: self._switch_algorithm())
         options.columnconfigure(1, weight=1)
 
+        road_panel = ttk.LabelFrame(left, text="道路判断", padding=10)
+        road_panel.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        self.road_type_value = tk.Label(
+            road_panel, textvariable=self.road_type_var,
+            bg="#e8eff1", fg="#4d6872",
+            font=("Microsoft YaHei UI", 12, "bold"), padx=9, pady=5,
+        )
+        self.road_type_value.grid(row=0, column=0, columnspan=3, sticky="ew")
+        ttk.Label(road_panel, textvariable=self.road_slope_var, style="Muted.TLabel").grid(
+            row=1, column=0, sticky="w", pady=(7, 0)
+        )
+        ttk.Label(road_panel, textvariable=self.road_fit_rows_var, style="Muted.TLabel").grid(
+            row=1, column=2, sticky="e", pady=(7, 0)
+        )
+        ttk.Label(road_panel, text="直道/短直", style="Muted.TLabel").grid(
+            row=2, column=0, sticky="w", pady=(7, 0)
+        )
+        self._float_spin(road_panel, self.road_short_threshold_var, 0.01, 3.00, 2, 1)
+        ttk.Label(road_panel, text="短直/弯道", style="Muted.TLabel").grid(
+            row=3, column=0, sticky="w", pady=(5, 0)
+        )
+        self._float_spin(road_panel, self.road_curve_threshold_var, 0.01, 3.00, 3, 1)
+        ttk.Label(
+            road_panel, text="|斜率| 小于第一阈值为直道", style="Muted.TLabel"
+        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(7, 0))
+        road_panel.columnconfigure(1, weight=1)
+
         params = ttk.LabelFrame(left, text="算法参数", padding=10)
-        params.grid(row=3, column=0, sticky="ew", pady=(10, 0))
+        params.grid(row=4, column=0, sticky="ew", pady=(10, 0))
         self._spin(params, "宽度", self.width_var, 40, 400, 0)
         self._spin(params, "高度", self.height_var, 30, 300, 1)
         self._spin(params, "Otsu分块", self.block_var, 1, 8, 2)
@@ -257,14 +289,14 @@ class HostComputerApp(tk.Tk):
         params.columnconfigure(1, weight=1)
 
         actions = ttk.LabelFrame(left, text="导出", padding=10)
-        actions.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        actions.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         ttk.Button(actions, text="导出当前帧 CSV", command=self._export_current_csv).grid(row=0, column=0, sticky="ew")
         ttk.Button(actions, text="批量导出当前组", command=self._batch_export_group).grid(row=1, column=0, sticky="ew", pady=(6, 0))
         actions.columnconfigure(0, weight=1)
 
-        ttk.Label(left, text="帧列表", style="Section.TLabel").grid(row=5, column=0, sticky="w", pady=(14, 5))
+        ttk.Label(left, text="帧列表", style="Section.TLabel").grid(row=6, column=0, sticky="w", pady=(14, 5))
         self.file_list = tk.Listbox(left, borderwidth=0, highlightthickness=1, highlightbackground="#d1dcdf", highlightcolor="#167d89", background="#fcfdfd", foreground="#40535c", selectbackground="#d8eef0", selectforeground="#214954", activestyle="none", font=("Consolas", 10), exportselection=False)
-        self.file_list.grid(row=6, column=0, sticky="nsew")
+        self.file_list.grid(row=7, column=0, sticky="nsew")
         self.file_list.bind("<<ListboxSelect>>", self._on_file_selected)
 
         viewer_head = ttk.Frame(viewer, style="Toolbar.TFrame", padding=(14, 10))
@@ -322,6 +354,48 @@ class HostComputerApp(tk.Tk):
         spin.grid(row=row, column=1, sticky="ew")
         spin.bind("<Return>", lambda _e: self._refresh())
         spin.bind("<FocusOut>", lambda _e: self._refresh())
+
+    def _float_spin(
+        self, parent: ttk.Frame, var: tk.DoubleVar,
+        frm: float, to: float, row: int, column: int,
+    ) -> None:
+        spin = ttk.Spinbox(
+            parent, from_=frm, to=to, increment=0.05,
+            textvariable=var, width=7, command=self._update_road_panel,
+        )
+        spin.grid(row=row, column=column, sticky="ew", pady=(7 if row == 2 else 5, 0))
+        spin.bind("<Return>", lambda _e: self._update_road_panel())
+        spin.bind("<FocusOut>", lambda _e: self._update_road_panel())
+
+    def _update_road_panel(self) -> None:
+        if self.result is None or self.result.road_slope is None:
+            self.road_type_var.set("等待识别")
+            self.road_slope_var.set("斜率：--")
+            self.road_fit_rows_var.set("拟合行：--")
+            self.road_type_value.configure(bg="#e8eff1", fg="#4d6872")
+            return
+
+        short_threshold = self.road_short_threshold_var.get()
+        curve_threshold = self.road_curve_threshold_var.get()
+        slope = self.result.road_slope
+        abs_slope = abs(slope)
+        self.road_slope_var.set(f"斜率：{slope:+.3f}   |斜率|：{abs_slope:.3f}")
+        self.road_fit_rows_var.set(f"拟合行：{self.result.slope_fit_rows}")
+
+        if short_threshold <= 0 or curve_threshold <= short_threshold:
+            self.road_type_var.set("阈值设置错误")
+            self.road_type_value.configure(bg="#f9ead9", fg="#a15a16")
+            return
+        if abs_slope < short_threshold:
+            road_type, bg, fg = "直道", "#e5f3eb", "#287248"
+        elif abs_slope < curve_threshold:
+            road_type, bg, fg = "短直道", "#fff1d6", "#95611b"
+        else:
+            road_type, bg, fg = "弯道", "#f8e4e8", "#a13a4b"
+        if self.result.cross_active:
+            road_type += " · 十字补线"
+        self.road_type_var.set(road_type)
+        self.road_type_value.configure(bg=bg, fg=fg)
 
     def _on_weight_changed(self, _value: str) -> None:
         self.weight_text_var.set(f"{self.forward_weight_var.get():.0%}")
@@ -1027,6 +1101,7 @@ class HostComputerApp(tk.Tk):
     def _update_status(self, original_w: int, original_h: int) -> None:
         if self.result is None or not self.files:
             return
+        self._update_road_panel()
         path = self.files[self.current_index]
         self.frame_var.set(f"{self.current_index + 1:04d} / {len(self.files):04d} · {os.path.basename(path)}")
         self.frame_position_var.set(f"第 {self.current_index + 1} / {len(self.files)} 张")
