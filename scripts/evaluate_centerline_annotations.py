@@ -13,7 +13,7 @@ if APP_DIR not in sys.path:
     sys.path.insert(0, APP_DIR)
 
 from algorithm_interface import AlgorithmParams  # noqa: E402
-from algorithms import car_line_fit as line_fit_module  # noqa: E402
+from algorithms import MyCarLineFitAlgorithm  # noqa: E402
 from image_io import adapt_image, list_bmp_files, load_bmp_gray  # noqa: E402
 
 
@@ -78,12 +78,13 @@ def evaluate(annotation_path: str) -> tuple[
     deviation_deltas: list[int] = []
     temporal_deltas: list[int] = []
     for group in sorted(groups):
-        algorithm = line_fit_module.CarLineFitAlgorithm()
+        algorithm = MyCarLineFitAlgorithm()
         previous_deviation: int | None = None
         previous_center: list[int] | None = None
         for path in list_bmp_files(group):
             loaded = load_bmp_gray(path)
-            gray = adapt_image(loaded.gray, "stretch", params.image_width, params.image_height)
+            normal = adapt_image(loaded.gray, "stretch", params.image_width, 70)
+            gray = [row[::-1] for row in normal[::-1]]
             result = algorithm.process(gray, params)
             processed += 1
             valid += int(result.line_valid)

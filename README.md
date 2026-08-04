@@ -26,7 +26,7 @@ python main.py
 
 ## 当前算法流程
 
-上位机算法入口在 `algorithms/car_line_fit.py`，参数结构在 `algorithm_interface.py`。整体流程与小车端 `D:\MRS\project\summer\v2\v2\code\Motion Control.c` 中的图像处理逻辑保持一致：
+上位机算法入口在 `algorithms/mycar_algorithm.py`，参数结构在 `algorithm_interface.py`。它用于镜像当前单片机的寻线、十字补线与道路斜率判断。
 
 1. 对输入灰度图逐像素处理，统计 Otsu 灰度直方图。
 2. 非边界像素使用 `3 x 3` 均值滤波后的灰度参与直方图统计。

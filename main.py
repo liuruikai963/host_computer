@@ -7,8 +7,9 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from algorithm_interface import AlgorithmParams, LineFitResult
-from algorithms import CarLineFitAlgorithm, MyCarLineFitAlgorithm
+from algorithms import MyCarLineFitAlgorithm
 from image_io import adapt_image, gray_to_ppm, list_bmp_files, list_image_groups, load_bmp_gray
+from profile_window import ProfileWindow
 from sd_record_window import SDRecordWindow
 
 
@@ -27,7 +28,6 @@ class HostComputerApp(tk.Tk):
         self.configure(background="#edf0f1")
 
         self.algorithm = MyCarLineFitAlgorithm()      # 默认使用 MyCar 算法
-        self.algorithm_mycar = MyCarLineFitAlgorithm()
         self.algorithm_var = tk.StringVar()           # UI 下拉框绑定的变量
         self.algo_index = 1                           # 0=原始, 1=MyCar
         self.dataset_root = DEFAULT_DATASET if os.path.isdir(DEFAULT_DATASET) else APP_DIR
@@ -54,6 +54,10 @@ class HostComputerApp(tk.Tk):
         """打开 MCU SD 训练记录的串口接收和逐帧回放窗口。"""
         SDRecordWindow(self)
 
+    def _open_profile_reader(self) -> None:
+        """Open the read-only UART3 receiver for MCU SD profile snapshots."""
+        ProfileWindow(self)
+
     def _build_vars(self) -> None:
         self.group_var = tk.StringVar()
         self.status_var = tk.StringVar(value="就绪")
@@ -71,14 +75,8 @@ class HostComputerApp(tk.Tk):
         self.show_cross_turn_points_var = tk.BooleanVar(value=True)
 
         self.width_var = tk.IntVar(value=188)
-        self.height_var = tk.IntVar(value=120)
-        self.block_var = tk.IntVar(value=3)
-        self.search_var = tk.IntVar(value=15)
-        self.smooth_var = tk.IntVar(value=3)
-        self.outlier_var = tk.IntVar(value=5)
+        self.height_var = tk.IntVar(value=70)
         self.near_rows_var = tk.IntVar(value=50)
-        self.forward_weight_var = tk.DoubleVar(value=0.6)
-        self.valid_width_var = tk.IntVar(value=10)
         self.frame_var = tk.StringVar(value="等待加载图像")
         self.frame_position_var = tk.StringVar(value="未加载帧")
         self.frame_jump_var = tk.StringVar(value="1")
@@ -91,7 +89,6 @@ class HostComputerApp(tk.Tk):
         self.road_short_threshold_var = tk.DoubleVar(value=0.20)
         self.road_curve_threshold_var = tk.DoubleVar(value=0.75)
         self.valid_var = tk.StringVar(value="待识别")
-        self.weight_text_var = tk.StringVar(value="60%")
         self.annotation_mode_var = tk.BooleanVar(value=False)
         self.annotation_visible_var = tk.BooleanVar(value=False)
         self.annotation_status_var = tk.StringVar(value="开启后在图中按住左键绘制")
@@ -140,25 +137,60 @@ class HostComputerApp(tk.Tk):
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(1, weight=1)
         ttk.Label(header, text="赛道识别工作台", style="HeaderTitle.TLabel").grid(row=0, column=0, sticky="w")
-        ttk.Button(header, text="SD 记录回放", style="Primary.TButton", command=self._open_sd_record).grid(row=0, column=1, rowspan=2, sticky="e", padx=12)
+        header_road = ttk.Frame(header, style="Header.TFrame")
+        header_road.grid(row=0, column=1, rowspan=2, sticky="n", padx=20)
+        ttk.Label(header_road, text="道路判断", style="HeaderSub.TLabel").grid(
+            row=0, column=0, sticky="e", padx=(0, 8)
+        )
+        self.road_type_value = tk.Label(
+            header_road, textvariable=self.road_type_var,
+            bg="#e8eff1", fg="#4d6872",
+            font=("Microsoft YaHei UI", 17, "bold"), padx=16, pady=6,
+        )
+        self.road_type_value.grid(row=0, column=1, sticky="w")
+        ttk.Label(header_road, textvariable=self.road_slope_var, style="HeaderSub.TLabel").grid(
+            row=1, column=0, columnspan=2, sticky="w", pady=(2, 0)
+        )
+        ttk.Label(header_road, textvariable=self.road_fit_rows_var, style="HeaderSub.TLabel").grid(
+            row=1, column=2, sticky="w", padx=(12, 0), pady=(2, 0)
+        )
+        ttk.Button(header, text="读取参数槽位", command=self._open_profile_reader).grid(row=0, column=2, rowspan=2, sticky="e", padx=(4, 8))
+        ttk.Button(header, text="SD 记录回放", style="Primary.TButton", command=self._open_sd_record).grid(row=0, column=3, rowspan=2, sticky="e", padx=(0, 12))
         ttk.Label(header, text="视觉拟合 · 参数调试 · 数据导出", style="HeaderSub.TLabel").grid(row=1, column=0, sticky="w", pady=(1, 0))
-        ttk.Label(header, text="PVC 赛道算法", style="HeaderMeta.TLabel", padding=(10, 4)).grid(row=0, column=2, rowspan=2, sticky="e")
+        ttk.Label(header, text="PVC 赛道算法", style="HeaderMeta.TLabel", padding=(10, 4)).grid(row=0, column=4, rowspan=2, sticky="e")
 
         content = ttk.Frame(self, style="App.TFrame")
         content.grid(row=1, column=0, sticky="nsew")
         content.columnconfigure(1, weight=1)
         content.rowconfigure(0, weight=1)
 
-        left = ttk.Frame(content, style="Sidebar.TFrame", padding=(14, 14, 12, 14), width=320)
-        left.grid(row=0, column=0, sticky="nsew")
-        left.grid_propagate(False)
+        left_shell = ttk.Frame(content, style="Sidebar.TFrame", width=320)
+        left_shell.grid(row=0, column=0, sticky="nsew")
+        left_shell.grid_propagate(False)
+        left_shell.columnconfigure(0, weight=1)
+        left_shell.rowconfigure(0, weight=1)
+        self.sidebar_canvas = tk.Canvas(
+            left_shell, background="#f7f8f8", highlightthickness=0,
+            borderwidth=0, width=302,
+        )
+        self.sidebar_scrollbar = ttk.Scrollbar(
+            left_shell, orient="vertical", command=self.sidebar_canvas.yview,
+        )
+        self.sidebar_canvas.configure(yscrollcommand=self.sidebar_scrollbar.set)
+        self.sidebar_canvas.grid(row=0, column=0, sticky="nsew")
+        self.sidebar_scrollbar.grid(row=0, column=1, sticky="ns")
+        left = ttk.Frame(self.sidebar_canvas, style="Sidebar.TFrame", padding=(14, 14, 12, 14))
+        self.sidebar_window = self.sidebar_canvas.create_window((0, 0), window=left, anchor="nw")
+        left.bind("<Configure>", self._sync_sidebar_scrollregion)
+        self.sidebar_canvas.bind("<Configure>", self._resize_sidebar_content)
+        self.bind_all("<MouseWheel>", self._scroll_sidebar, add="+")
         left.columnconfigure(0, weight=1)
-        left.rowconfigure(7, weight=1)
+        left.rowconfigure(6, weight=1)
 
         viewer = ttk.Frame(content, style="Workspace.TFrame", padding=(0, 14, 14, 14))
         viewer.grid(row=0, column=1, sticky="nsew")
         viewer.columnconfigure(0, weight=1)
-        viewer.rowconfigure(2, weight=1)
+        viewer.rowconfigure(1, weight=1)
 
         controls = ttk.LabelFrame(left, text="数据集", padding=10)
         controls.grid(row=0, column=0, sticky="ew")
@@ -238,65 +270,30 @@ class HostComputerApp(tk.Tk):
         ttk.Label(options, text="算法", style="Muted.TLabel").grid(row=4, column=0, sticky="w", pady=(8, 0))
         self.algo_combo = ttk.Combobox(
             options, textvariable=self.algorithm_var,
-            values=("PVC 原始算法", "MyCar算法"),
+            values=("MyCar算法",),
             state="readonly", width=18,
         )
         self.algo_combo.grid(row=4, column=1, sticky="ew", pady=(8, 0))
-        self.algo_combo.current(1)
+        self.algo_combo.current(0)
         self.algo_combo.bind("<<ComboboxSelected>>", lambda _e: self._switch_algorithm())
         options.columnconfigure(1, weight=1)
 
-        road_panel = ttk.LabelFrame(left, text="道路判断", padding=10)
-        road_panel.grid(row=3, column=0, sticky="ew", pady=(10, 0))
-        self.road_type_value = tk.Label(
-            road_panel, textvariable=self.road_type_var,
-            bg="#e8eff1", fg="#4d6872",
-            font=("Microsoft YaHei UI", 12, "bold"), padx=9, pady=5,
-        )
-        self.road_type_value.grid(row=0, column=0, columnspan=3, sticky="ew")
-        ttk.Label(road_panel, textvariable=self.road_slope_var, style="Muted.TLabel").grid(
-            row=1, column=0, sticky="w", pady=(7, 0)
-        )
-        ttk.Label(road_panel, textvariable=self.road_fit_rows_var, style="Muted.TLabel").grid(
-            row=1, column=2, sticky="e", pady=(7, 0)
-        )
-        ttk.Label(road_panel, text="直道/短直", style="Muted.TLabel").grid(
-            row=2, column=0, sticky="w", pady=(7, 0)
-        )
-        self._float_spin(road_panel, self.road_short_threshold_var, 0.01, 3.00, 2, 1)
-        ttk.Label(road_panel, text="短直/弯道", style="Muted.TLabel").grid(
-            row=3, column=0, sticky="w", pady=(5, 0)
-        )
-        self._float_spin(road_panel, self.road_curve_threshold_var, 0.01, 3.00, 3, 1)
-        ttk.Label(
-            road_panel, text="|斜率| 小于第一阈值为直道", style="Muted.TLabel"
-        ).grid(row=4, column=0, columnspan=3, sticky="w", pady=(7, 0))
-        road_panel.columnconfigure(1, weight=1)
-
-        params = ttk.LabelFrame(left, text="算法参数", padding=10)
-        params.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        params = ttk.LabelFrame(left, text="MyCar 参数", padding=10)
+        params.grid(row=3, column=0, sticky="ew", pady=(10, 0))
         self._spin(params, "宽度", self.width_var, 40, 400, 0)
-        self._spin(params, "高度", self.height_var, 30, 300, 1)
-        self._spin(params, "Otsu分块", self.block_var, 1, 8, 2)
-        self._spin(params, "搜索窗口", self.search_var, 1, 80, 3)
-        self._spin(params, "平滑窗口", self.smooth_var, 3, 15, 4)
-        self._spin(params, "离群阈值", self.outlier_var, 0, 60, 5)
-        self._spin(params, "近处行数", self.near_rows_var, 1, 200, 6)
-        self._spin(params, "最小宽度", self.valid_width_var, 1, 120, 7)
-        ttk.Label(params, text="近处权重", style="Muted.TLabel").grid(row=8, column=0, sticky="w")
-        ttk.Scale(params, from_=0.0, to=1.0, variable=self.forward_weight_var, command=self._on_weight_changed).grid(row=8, column=1, sticky="ew")
-        ttk.Label(params, textvariable=self.weight_text_var, style="Muted.TLabel", width=5).grid(row=8, column=2, padx=(6, 0))
+        self._spin(params, "工作高度", self.height_var, 30, 70, 1)
+        self._spin(params, "近处行数", self.near_rows_var, 1, 70, 2)
         params.columnconfigure(1, weight=1)
 
         actions = ttk.LabelFrame(left, text="导出", padding=10)
-        actions.grid(row=5, column=0, sticky="ew", pady=(10, 0))
+        actions.grid(row=4, column=0, sticky="ew", pady=(10, 0))
         ttk.Button(actions, text="导出当前帧 CSV", command=self._export_current_csv).grid(row=0, column=0, sticky="ew")
         ttk.Button(actions, text="批量导出当前组", command=self._batch_export_group).grid(row=1, column=0, sticky="ew", pady=(6, 0))
         actions.columnconfigure(0, weight=1)
 
-        ttk.Label(left, text="帧列表", style="Section.TLabel").grid(row=6, column=0, sticky="w", pady=(14, 5))
+        ttk.Label(left, text="帧列表", style="Section.TLabel").grid(row=5, column=0, sticky="w", pady=(14, 5))
         self.file_list = tk.Listbox(left, borderwidth=0, highlightthickness=1, highlightbackground="#d1dcdf", highlightcolor="#167d89", background="#fcfdfd", foreground="#40535c", selectbackground="#d8eef0", selectforeground="#214954", activestyle="none", font=("Consolas", 10), exportselection=False)
-        self.file_list.grid(row=7, column=0, sticky="nsew")
+        self.file_list.grid(row=6, column=0, sticky="nsew")
         self.file_list.bind("<<ListboxSelect>>", self._on_file_selected)
 
         viewer_head = ttk.Frame(viewer, style="Toolbar.TFrame", padding=(14, 10))
@@ -313,40 +310,32 @@ class HostComputerApp(tk.Tk):
         self.valid_value = tk.Label(metrics, textvariable=self.valid_var, bg="#e5f3eb", fg="#287248", font=("Microsoft YaHei UI", 10, "bold"), padx=9, pady=4)
         self.valid_value.grid(row=0, column=3, padx=(5, 0))
 
-        annotation_bar = ttk.Frame(viewer, style="Toolbar.TFrame", padding=(14, 7))
-        annotation_bar.grid(row=1, column=0, sticky="ew", pady=(1, 0))
-        annotation_bar.columnconfigure(7, weight=1)
-        ttk.Checkbutton(
-            annotation_bar,
-            text="人工标注中线",
-            variable=self.annotation_mode_var,
-            style="Annotation.TCheckbutton",
-            command=self._toggle_annotation_mode,
-        ).grid(row=0, column=0, sticky="w")
-        ttk.Checkbutton(
-            annotation_bar,
-            text="显示人工中线",
-            variable=self.annotation_visible_var,
-            command=self._toggle_annotation_visibility,
-        ).grid(row=0, column=1, sticky="w", padx=(12, 4))
-        ttk.Button(annotation_bar, text="撤销", style="Nav.TButton", command=self._undo_annotation).grid(row=0, column=2, padx=4)
-        ttk.Button(annotation_bar, text="复制上一帧", style="Nav.TButton", command=self._copy_previous_annotation).grid(row=0, column=3, padx=4)
-        ttk.Button(annotation_bar, text="清空本帧", style="Nav.TButton", command=self._clear_annotation).grid(row=0, column=4, padx=4)
-        ttk.Button(annotation_bar, text="导出标注 CSV", command=self._export_annotations_csv).grid(row=0, column=5, padx=(4, 12))
-        ttk.Label(annotation_bar, textvariable=self.annotation_status_var, style="Muted.TLabel").grid(row=0, column=7, sticky="e")
-
         self.canvas = tk.Canvas(viewer, background="#202a30", highlightthickness=1, highlightbackground="#cbd7da", highlightcolor="#167d89")
-        self.canvas.grid(row=2, column=0, sticky="nsew", pady=(8, 0))
+        self.canvas.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
         self.canvas.bind("<Configure>", lambda _e: self._render())
-        self.canvas.bind("<ButtonPress-1>", self._annotation_press)
-        self.canvas.bind("<B1-Motion>", self._annotation_drag)
-        self.canvas.bind("<ButtonRelease-1>", self._annotation_release)
-        self.canvas.bind("<Button-3>", lambda _e: self._undo_annotation())
-        self.bind("<Control-z>", lambda _e: self._undo_annotation())
         self.info = ttk.Label(viewer, textvariable=self.status_var, style="Muted.TLabel", anchor="w")
-        self.info.grid(row=3, column=0, sticky="ew", pady=(8, 0))
+        self.info.grid(row=2, column=0, sticky="ew", pady=(8, 0))
         self.mcu_info = ttk.Label(viewer, style="Muted.TLabel", anchor="w")
-        self.mcu_info.grid(row=4, column=0, sticky="ew", pady=(2, 4))
+        self.mcu_info.grid(row=3, column=0, sticky="ew", pady=(2, 4))
+
+    def _sync_sidebar_scrollregion(self, _event: tk.Event | None = None) -> None:
+        self.sidebar_canvas.configure(scrollregion=self.sidebar_canvas.bbox("all"))
+
+    def _resize_sidebar_content(self, event: tk.Event) -> None:
+        self.sidebar_canvas.itemconfigure(self.sidebar_window, width=event.width)
+
+    def _scroll_sidebar(self, event: tk.Event) -> str | None:
+        if not hasattr(self, "sidebar_canvas"):
+            return None
+        x0 = self.sidebar_canvas.winfo_rootx()
+        y0 = self.sidebar_canvas.winfo_rooty()
+        x1 = x0 + self.sidebar_canvas.winfo_width()
+        y1 = y0 + self.sidebar_canvas.winfo_height()
+        if x0 <= event.x_root < x1 and y0 <= event.y_root < y1:
+            delta = -1 if event.delta > 0 else 1
+            self.sidebar_canvas.yview_scroll(delta * 3, "units")
+            return "break"
+        return None
 
     def _spin(self, parent: ttk.Frame, label: str, var: tk.Variable, frm: int, to: int, row: int) -> None:
         ttk.Label(parent, text=label, style="Muted.TLabel").grid(row=row, column=0, sticky="w")
@@ -354,18 +343,6 @@ class HostComputerApp(tk.Tk):
         spin.grid(row=row, column=1, sticky="ew")
         spin.bind("<Return>", lambda _e: self._refresh())
         spin.bind("<FocusOut>", lambda _e: self._refresh())
-
-    def _float_spin(
-        self, parent: ttk.Frame, var: tk.DoubleVar,
-        frm: float, to: float, row: int, column: int,
-    ) -> None:
-        spin = ttk.Spinbox(
-            parent, from_=frm, to=to, increment=0.05,
-            textvariable=var, width=7, command=self._update_road_panel,
-        )
-        spin.grid(row=row, column=column, sticky="ew", pady=(7 if row == 2 else 5, 0))
-        spin.bind("<Return>", lambda _e: self._update_road_panel())
-        spin.bind("<FocusOut>", lambda _e: self._update_road_panel())
 
     def _update_road_panel(self) -> None:
         if self.result is None or self.result.road_slope is None:
@@ -397,18 +374,10 @@ class HostComputerApp(tk.Tk):
         self.road_type_var.set(road_type)
         self.road_type_value.configure(bg=bg, fg=fg)
 
-    def _on_weight_changed(self, _value: str) -> None:
-        self.weight_text_var.set(f"{self.forward_weight_var.get():.0%}")
-        self._refresh()
-
     def _switch_algorithm(self) -> None:
-        """切换识别算法（PVC 原始 / MyCar 精简），重置状态并刷新当前帧。"""
-        idx = self.algo_combo.current()
-        self.algo_index = idx
-        if idx == 0:
-            self.algorithm = CarLineFitAlgorithm()
-        else:
-            self.algorithm = MyCarLineFitAlgorithm()
+        """MyCar is the only retained algorithm; reset it for the current frame."""
+        self.algo_index = 1
+        self.algorithm = MyCarLineFitAlgorithm()
         self.algorithm.reset()
         self._load_current_frame()
 
@@ -541,10 +510,6 @@ class HostComputerApp(tk.Tk):
         """MyCar 将正常图片旋转180°，数组、算法和UI统一使用MCU方向。"""
         width = self.width_var.get()
         height = self.height_var.get()
-        if self.algo_index != 1:
-            return adapt_image(
-                gray, self.adapt_mode_var.get(), width, height)
-
         mcu_rows = min(height, MyCarLineFitAlgorithm.simulation_height)
         normal_image = adapt_image(gray, "stretch", width, mcu_rows)
         return [row[::-1] for row in normal_image[::-1]]
@@ -563,13 +528,7 @@ class HostComputerApp(tk.Tk):
         return AlgorithmParams(
             image_width=self.width_var.get(),
             image_height=self.height_var.get(),
-            otsu_block_count=self.block_var.get(),
-            edge_search_win=self.search_var.get(),
-            center_smooth_win=self.smooth_var.get(),
-            outlier_thresh=self.outlier_var.get(),
-            forward_weight_near=self.forward_weight_var.get(),
             near_rows=self.near_rows_var.get(),
-            line_valid_min_width=self.valid_width_var.get(),
             white_is_road=self.white_is_road_var.get(),
         )
 
@@ -1109,15 +1068,10 @@ class HostComputerApp(tk.Tk):
         self.frame_slider_var.set(self.current_index + 1)
         self.deviation_var.set(f"{self.result.deviation:+d} px")
         if self.result.line_valid:
-            if self.algo_index == 0:
-                self.valid_var.set(
-                    "十字路口·直行" if self.result.scene_name == "crossroad" else "识别正常"
-                )
+            if self.result.cross_active:
+                self.valid_var.set("十字路口·已补线")
             else:
-                if self.result.cross_active:
-                    self.valid_var.set("十字路口·已补线")
-                else:
-                    self.valid_var.set("识别正常")
+                self.valid_var.set("识别正常")
             self.valid_value.configure(bg="#e5f3eb", fg="#287248")
         else:
             self.valid_var.set("识别异常")
