@@ -81,6 +81,28 @@ def parse_frame(data: bytes, header: RecordHeader, expected_index: int) -> Recor
     return RecordFrame(index, timestamp, image, left, right, center, runtime)
 
 
+def validate_frame(data: bytes, header: RecordHeader, expected_index: int) -> None:
+    """Fast receive-path validation without constructing the 188×70 image list."""
+    if len(data) != FRAME_SIZE:
+        raise ProtocolError(f"第 {expected_index} 帧长度错误")
+    if data[:4] != FRAME_MAGIC:
+        raise ProtocolError(f"第 {expected_index} 帧 Magic 错误")
+    if not _crc_ok(data):
+        raise ProtocolError(f"第 {expected_index} 帧 CRC32 错误")
+    version, head_size, index, _timestamp, width, height, image_bytes, line_bytes, runtime_size, _, _payload, image_offset, runtime_offset = struct.unpack_from("<HHIIHHHHHHIII", data, 4)
+    if version != header.version or head_size != header.frame_header_size:
+        raise ProtocolError(f"第 {expected_index} 帧版本或帧头错误")
+    if index != expected_index or width != header.width or height != header.height:
+        raise ProtocolError(f"第 {expected_index} 帧序号或尺寸错误")
+    if image_bytes != header.image_bytes or line_bytes != header.line_bytes or runtime_size != header.runtime_size:
+        raise ProtocolError(f"第 {expected_index} 帧载荷布局错误")
+    if image_offset + image_bytes + line_bytes > runtime_offset or runtime_offset + runtime_size > FRAME_SIZE - 4:
+        raise ProtocolError(f"第 {expected_index} 帧偏移越界")
+    frame_copy = struct.unpack_from("<I", data, runtime_offset + 28)[0]
+    if frame_copy != index:
+        raise ProtocolError(f"第 {expected_index} 帧序号副本错误")
+
+
 def write_bmp(path: str, image: list[list[int]]) -> None:
     height, width = len(image), len(image[0]) if image else 0
     stride = ((width + 3) // 4) * 4; size = 14 + 40 + 1024 + stride * height
@@ -102,13 +124,23 @@ class RecordArchive:
         self.writer = csv.writer(self.csv); self.writer.writerow(["frame","timestamp_ms","deviation","motor_left","motor_right","road_type","otsu_threshold","line_valid","cross_active","near_avg","aim_row","pd_output","gyro_output","slope","gyro_z"])
         self.header = header
 
-    def append(self, raw: bytes, frame: RecordFrame) -> None:
-        self.binary.write(raw); write_bmp(os.path.join(self.frames_path, f"{frame.index:06d}.bmp"), frame.image)
+    def append_raw(self, raw: bytes) -> None:
+        """Fast path used while UART data is arriving continuously."""
+        self.binary.write(raw)
+
+    def append_derivative(self, frame: RecordFrame) -> None:
+        """Slow BMP/CSV export, intentionally kept off the UART receive path."""
+        write_bmp(os.path.join(self.frames_path, f"{frame.index:06d}.bmp"), frame.image)
         r = frame.runtime; self.writer.writerow([frame.index, frame.timestamp_ms, r.deviation, r.motor_left, r.motor_right, r.road_type, r.otsu_threshold, r.line_valid, r.cross_active, r.near_avg, r.aim_row, r.pd_output, r.gyro_output, r.slope, r.gyro_z])
 
-    def close(self, status: str, received: int, crc_errors: int = 0) -> None:
+    def close(self, status: str, received: int, crc_errors: int = 0, missing_frames: list[int] | None = None) -> None:
         self.binary.close(); self.csv.close()
-        with open(os.path.join(self.path, "metadata.json"), "w", encoding="utf-8") as f: json.dump({"header": asdict(self.header), "receive_status": status, "received_frames": received, "crc_errors": crc_errors}, f, ensure_ascii=False, indent=2)
+        with open(os.path.join(self.path, "metadata.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "header": asdict(self.header), "receive_status": status,
+                "received_frames": received, "crc_errors": crc_errors,
+                "missing_frames": missing_frames or [],
+            }, f, ensure_ascii=False, indent=2)
 
 
 def _header_bytes(header: RecordHeader) -> bytes:

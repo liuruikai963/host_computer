@@ -10,6 +10,7 @@ from algorithm_interface import AlgorithmParams, LineFitResult
 from algorithms import MyCarLineFitAlgorithm
 from image_io import adapt_image, gray_to_ppm, list_bmp_files, list_image_groups, load_bmp_gray
 from profile_window import ProfileWindow
+from serial_assistant_window import SerialAssistantWindow
 from sd_record_window import SDRecordWindow
 
 
@@ -57,6 +58,10 @@ class HostComputerApp(tk.Tk):
     def _open_profile_reader(self) -> None:
         """Open the read-only UART3 receiver for MCU SD profile snapshots."""
         ProfileWindow(self)
+
+    def _open_serial_assistant(self) -> None:
+        """Open a general UART terminal for MCU connection checks."""
+        SerialAssistantWindow(self)
 
     def _build_vars(self) -> None:
         self.group_var = tk.StringVar()
@@ -154,10 +159,11 @@ class HostComputerApp(tk.Tk):
         ttk.Label(header_road, textvariable=self.road_fit_rows_var, style="HeaderSub.TLabel").grid(
             row=1, column=2, sticky="w", padx=(12, 0), pady=(2, 0)
         )
-        ttk.Button(header, text="读取参数槽位", command=self._open_profile_reader).grid(row=0, column=2, rowspan=2, sticky="e", padx=(4, 8))
-        ttk.Button(header, text="SD 记录回放", style="Primary.TButton", command=self._open_sd_record).grid(row=0, column=3, rowspan=2, sticky="e", padx=(0, 12))
+        ttk.Button(header, text="串口助手", command=self._open_serial_assistant).grid(row=0, column=2, rowspan=2, sticky="e", padx=(4, 8))
+        ttk.Button(header, text="读取参数槽位", command=self._open_profile_reader).grid(row=0, column=3, rowspan=2, sticky="e", padx=(0, 8))
+        ttk.Button(header, text="SD 记录回放", style="Primary.TButton", command=self._open_sd_record).grid(row=0, column=4, rowspan=2, sticky="e", padx=(0, 12))
         ttk.Label(header, text="视觉拟合 · 参数调试 · 数据导出", style="HeaderSub.TLabel").grid(row=1, column=0, sticky="w", pady=(1, 0))
-        ttk.Label(header, text="PVC 赛道算法", style="HeaderMeta.TLabel", padding=(10, 4)).grid(row=0, column=4, rowspan=2, sticky="e")
+        ttk.Label(header, text="PVC 赛道算法", style="HeaderMeta.TLabel", padding=(10, 4)).grid(row=0, column=5, rowspan=2, sticky="e")
 
         content = ttk.Frame(self, style="App.TFrame")
         content.grid(row=1, column=0, sticky="nsew")
