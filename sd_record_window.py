@@ -109,7 +109,7 @@ class SDRecordWindow(tk.Toplevel):
         self.stop_event = threading.Event(); self.receiving = False
         self.header = None; self.frames: list[bytes] = []; self.frame_indices: list[int] = []; self.missing_frames: list[int] = []; self.current = 0; self.playing = False; self.photo = None
         self._updating_slider = False
-        self.port_var = tk.StringVar(); self.baud_var = tk.StringVar(value="460800"); self.name_var = tk.StringVar(value="run")
+        self.port_var = tk.StringVar(); self.baud_var = tk.StringVar(value="921600"); self.name_var = tk.StringVar(value="run")
         self.output_var = tk.StringVar(value=os.path.join(os.path.dirname(__file__), "sd_records"))
         self.status_var = tk.StringVar(value="选择串口后点击开始接收，再在 MCU 的 SD Card → Playback 中执行发送")
         self.progress_var = tk.StringVar(value="0 / 0 帧  ·  0 B/s  ·  CRC 正确 0，错误 0")
@@ -121,11 +121,11 @@ class SDRecordWindow(tk.Toplevel):
     def _build(self) -> None:
         top = ttk.Frame(self, padding=12); top.pack(fill="x")
         ttk.Label(top, text="SD 训练记录", font=("Microsoft YaHei UI", 15, "bold")).grid(row=0, column=0, sticky="w")
-        ttk.Label(top, text="UART3 B10 → PC RX · 460800 · 单向双副本回放").grid(row=1, column=0, sticky="w", pady=(2, 8))
+        ttk.Label(top, text="UART3 B10 → PC RX · 921600 · 单向双副本回放").grid(row=1, column=0, sticky="w", pady=(2, 8))
         form = ttk.Frame(top); form.grid(row=2, column=0, sticky="ew"); form.columnconfigure(7, weight=1)
         ttk.Label(form, text="串口").grid(row=0,column=0,sticky="w"); self.port_combo=ttk.Combobox(form,textvariable=self.port_var,width=12,state="readonly"); self.port_combo.grid(row=0,column=1,padx=4)
         ttk.Button(form,text="刷新",command=self._refresh_ports).grid(row=0,column=2,padx=(0,12))
-        ttk.Label(form,text="波特率").grid(row=0,column=3); ttk.Combobox(form,textvariable=self.baud_var,values=("460800",),width=10,state="readonly").grid(row=0,column=4,padx=4)
+        ttk.Label(form,text="波特率").grid(row=0,column=3); ttk.Combobox(form,textvariable=self.baud_var,values=("921600",),width=10,state="readonly").grid(row=0,column=4,padx=4)
         ttk.Label(form,text="名称").grid(row=0,column=5); ttk.Entry(form,textvariable=self.name_var,width=13).grid(row=0,column=6,padx=4)
         self.start_btn=ttk.Button(form,text="开始接收",command=self._start); self.start_btn.grid(row=0,column=7,sticky="w",padx=8)
         self.stop_btn=ttk.Button(form,text="停止",command=self._stop,state="disabled"); self.stop_btn.grid(row=0,column=8)
@@ -351,4 +351,4 @@ class SDRecordWindow(tk.Toplevel):
         row=max(0,min(h-1,frame.runtime.aim_row-1)); [point(x,row,(255,215,0)) for x in range(w)]
         if self.rotate_var.get():image=[r[::-1] for r in image[::-1]]
         photo=tk.PhotoImage(data=gray_to_ppm(image,overlays),format="PPM"); cw=max(1,self.canvas.winfo_width()); ch=max(1,self.canvas.winfo_height()); scale=max(1,min(cw//w,ch//h)); self.photo=photo.zoom(scale,scale); self.canvas.delete("all"); self.canvas.create_image((cw-w*scale)//2,(ch-h*scale)//2,image=self.photo,anchor="nw")
-        r=frame.runtime; self.frame_var.set(f"原始第 {frame.index+1} 帧 · 已保存 {self.current+1} / {len(self.frames)} · {frame.timestamp_ms} ms"); self.metrics_var.set(f"偏差: {r.deviation}\n电机: L {r.motor_left} / R {r.motor_right}\n道路: {('直道','短直','弯道')[r.road_type] if r.road_type<3 else r.road_type}\nOtsu: {r.otsu_threshold} · 目标行: {r.aim_row}\n十字: {r.cross_active} · 有效: {r.line_valid}\nPD: {r.pd_output:.1f} · Gyro: {r.gyro_output:.1f}\nSlope: {r.slope:.3f} · gyroZ: {r.gyro_z:.2f}")
+        r=frame.runtime; self.frame_var.set(f"原始第 {frame.index+1} 帧 · 已保存 {self.current+1} / {len(self.frames)} · {frame.timestamp_ms} ms"); self.metrics_var.set(f"偏差: {r.deviation}\n电机: L {r.motor_left} / R {r.motor_right}\n道路: {('直道','短直','弯道')[r.road_type] if r.road_type<3 else r.road_type}\nOtsu: {r.otsu_threshold} · 目标行: {r.aim_row}\n十字: {r.cross_active} · 有效: {r.line_valid}\nPD: {r.pd_output:.1f} · Gyro: {r.gyro_output:.1f}\nLockRow: {r.lock_row:.1f} · gyroZ: {r.gyro_z:.2f}")

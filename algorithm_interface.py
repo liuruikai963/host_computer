@@ -16,6 +16,7 @@ class AlgorithmParams:
     outlier_thresh: int = 5
     forward_weight_near: float = 0.6
     near_rows: int = 40
+    aim_row: int = 35      # 偏差计算行（1-based，与 MCU g_mc_aim_row 一致）
     line_valid_min_width: int = 10
     white_is_road: bool = True
 

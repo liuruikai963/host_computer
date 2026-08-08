@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import csv
 import json
 import os
 import tkinter as tk
@@ -16,8 +15,6 @@ from sd_record_window import SDRecordWindow
 
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DATASET = os.path.join(APP_DIR, "PVC")
-ANNOTATION_DIR = os.path.join(APP_DIR, "annotations")
-ANNOTATION_STORE = os.path.join(ANNOTATION_DIR, "centerline_annotations.json")
 
 
 class HostComputerApp(tk.Tk):
@@ -40,13 +37,15 @@ class HostComputerApp(tk.Tk):
         self.result: LineFitResult | None = None
         self.photo: tk.PhotoImage | None = None
         self.image_render_rect: tuple[int, int, int, int, int] | None = None
-        self.annotations: dict[str, dict[int, int]] = {}
-        self.annotation_history: dict[str, list[dict[int, int]]] = {}
-        self.annotation_stroke_active = False
-        self.annotation_last_point: tuple[int, int] | None = None
+        self.aux_intersections: dict[str, tuple[float, float] | None] = {
+            "left": None,
+            "right": None,
+        }
+        self.locked_intersection_side: str | None = None
+        self.drag_target: str | None = None          # 当前拖拽的标线: "aim" / "col"
+        self.drag_start: tuple[int, int] | None = None
 
         self._build_vars()
-        self._load_annotations()
         self._configure_style()
         self._build_ui()
         self._load_groups()
@@ -68,20 +67,27 @@ class HostComputerApp(tk.Tk):
         self.status_var = tk.StringVar(value="就绪")
         self.adapt_mode_var = tk.StringVar(value="stretch")
         self.white_is_road_var = tk.BooleanVar(value=True)
+        self.show_track_var = tk.BooleanVar(value=True)
         self.overlay_var = tk.BooleanVar(value=True)
         self.rotate_display_var = tk.BooleanVar(value=True)
         self.show_left_edge_var = tk.BooleanVar(value=True)
         self.show_right_edge_var = tk.BooleanVar(value=True)
         self.show_center_line_var = tk.BooleanVar(value=True)
-        self.show_left_longest_var = tk.BooleanVar(value=True)
-        self.show_right_longest_var = tk.BooleanVar(value=True)
+        self.show_left_longest_var = tk.BooleanVar(value=False)
+        self.show_right_longest_var = tk.BooleanVar(value=False)
         self.show_cross_repair_var = tk.BooleanVar(value=True)
-        self.show_road_target_var = tk.BooleanVar(value=True)
-        self.show_cross_turn_points_var = tk.BooleanVar(value=True)
+        self.show_road_target_var = tk.BooleanVar(value=False)
+        self.show_cross_turn_points_var = tk.BooleanVar(value=False)
+        self.show_regression_aux_left_var = tk.BooleanVar(value=True)
+        self.show_regression_aux_right_var = tk.BooleanVar(value=True)
+        self.show_aim_row_var = tk.BooleanVar(value=True)   # 偏差行黄色横线显示开关
+        self.show_guide_col_var = tk.BooleanVar(value=False) # 参考列黄色竖线显示开关
 
         self.width_var = tk.IntVar(value=188)
         self.height_var = tk.IntVar(value=70)
         self.near_rows_var = tk.IntVar(value=50)
+        self.aim_row_var = tk.IntVar(value=35)   # 偏差计算行，与 MCU g_mc_aim_row 一致
+        self.guide_col_var = tk.IntVar(value=98) # 参考列列号（小车视角：最左187/最右0）
         self.frame_var = tk.StringVar(value="等待加载图像")
         self.frame_position_var = tk.StringVar(value="未加载帧")
         self.frame_jump_var = tk.StringVar(value="1")
@@ -89,14 +95,12 @@ class HostComputerApp(tk.Tk):
         self.play_speed_var = tk.StringVar(value="1.0x")
         self.deviation_var = tk.StringVar(value="-- px")
         self.road_type_var = tk.StringVar(value="等待识别")
-        self.road_slope_var = tk.StringVar(value="斜率：--")
-        self.road_fit_rows_var = tk.StringVar(value="拟合行：--")
-        self.road_short_threshold_var = tk.DoubleVar(value=0.20)
-        self.road_curve_threshold_var = tk.DoubleVar(value=0.75)
+        self.road_nearest_intersection_var = tk.StringVar(value="最近交点：--")
+        self.road_intersection_thresholds_var = tk.StringVar(value="弯道≤52 · 短直道≤57")
+        self.aux_intersection_var = tk.StringVar(value="辅助线交点：--")
+        self.road_curve_intersection_threshold_var = tk.IntVar(value=52)
+        self.road_short_intersection_threshold_var = tk.IntVar(value=57)
         self.valid_var = tk.StringVar(value="待识别")
-        self.annotation_mode_var = tk.BooleanVar(value=False)
-        self.annotation_visible_var = tk.BooleanVar(value=False)
-        self.annotation_status_var = tk.StringVar(value="开启后在图中按住左键绘制")
         # MCU 运动控制参数（从 config.c 同步）
         self.mcu_cruise_speed = 13
         self.mcu_k_steer = 0.25
@@ -153,11 +157,14 @@ class HostComputerApp(tk.Tk):
             font=("Microsoft YaHei UI", 17, "bold"), padx=16, pady=6,
         )
         self.road_type_value.grid(row=0, column=1, sticky="w")
-        ttk.Label(header_road, textvariable=self.road_slope_var, style="HeaderSub.TLabel").grid(
+        ttk.Label(header_road, textvariable=self.road_nearest_intersection_var, style="HeaderSub.TLabel").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(2, 0)
         )
-        ttk.Label(header_road, textvariable=self.road_fit_rows_var, style="HeaderSub.TLabel").grid(
+        ttk.Label(header_road, textvariable=self.road_intersection_thresholds_var, style="HeaderSub.TLabel").grid(
             row=1, column=2, sticky="w", padx=(12, 0), pady=(2, 0)
+        )
+        ttk.Label(header_road, textvariable=self.aux_intersection_var, style="HeaderSub.TLabel").grid(
+            row=2, column=0, columnspan=3, sticky="w", pady=(2, 0)
         )
         ttk.Button(header, text="串口助手", command=self._open_serial_assistant).grid(row=0, column=2, rowspan=2, sticky="e", padx=(4, 8))
         ttk.Button(header, text="读取参数槽位", command=self._open_profile_reader).grid(row=0, column=3, rowspan=2, sticky="e", padx=(0, 8))
@@ -247,18 +254,24 @@ class HostComputerApp(tk.Tk):
         ttk.Combobox(options, textvariable=self.adapt_mode_var, values=("stretch", "pad_crop", "original"), state="readonly", width=12).grid(row=0, column=1, sticky="ew")
         ttk.Checkbutton(options, text="白色为赛道", variable=self.white_is_road_var, command=self._refresh).grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
         ttk.Checkbutton(
-            options, text="显示识别线", variable=self.overlay_var, command=self._render
+            options, text="显示赛道", variable=self.show_track_var, command=self._render
         ).grid(row=2, column=0, sticky="w")
         ttk.Checkbutton(
-            options, text="旋转180°显示", variable=self.rotate_display_var, command=self._render
+            options, text="显示识别线", variable=self.overlay_var, command=self._render
         ).grid(row=2, column=1, sticky="w")
+        ttk.Checkbutton(
+            options, text="旋转180°显示", variable=self.rotate_display_var, command=self._render
+        ).grid(row=3, column=0, columnspan=2, sticky="w")
         line_options = ttk.Frame(options, style="Sidebar.TFrame", padding=(0, 6, 0, 2))
-        line_options.grid(row=3, column=0, columnspan=2, sticky="ew")
+        line_options.grid(row=4, column=0, columnspan=2, sticky="ew")
         line_groups = (
             ("边界", ("左边界", self.show_left_edge_var), ("右边界", self.show_right_edge_var)),
             ("路径", ("中线", self.show_center_line_var), ("十字补线", self.show_cross_repair_var)),
             ("最长白列", ("左侧", self.show_left_longest_var), ("右侧", self.show_right_longest_var)),
             ("辅助", ("路口目标", self.show_road_target_var), ("十字拐点", self.show_cross_turn_points_var)),
+            ("拟合", ("辅助左", self.show_regression_aux_left_var), None),
+            ("拟合", ("辅助右", self.show_regression_aux_right_var), None),
+            ("标线", ("偏差行", self.show_aim_row_var), ("参考列", self.show_guide_col_var)),
         )
         for row, (group, first, second) in enumerate(line_groups):
             ttk.Label(line_options, text=group, style="Muted.TLabel", width=7).grid(
@@ -273,13 +286,13 @@ class HostComputerApp(tk.Tk):
                 ).grid(row=row, column=2, sticky="w", pady=1)
         line_options.columnconfigure(1, weight=1, uniform="line_switch")
         line_options.columnconfigure(2, weight=1, uniform="line_switch")
-        ttk.Label(options, text="算法", style="Muted.TLabel").grid(row=4, column=0, sticky="w", pady=(8, 0))
+        ttk.Label(options, text="算法", style="Muted.TLabel").grid(row=5, column=0, sticky="w", pady=(8, 0))
         self.algo_combo = ttk.Combobox(
             options, textvariable=self.algorithm_var,
             values=("MyCar算法",),
             state="readonly", width=18,
         )
-        self.algo_combo.grid(row=4, column=1, sticky="ew", pady=(8, 0))
+        self.algo_combo.grid(row=5, column=1, sticky="ew", pady=(8, 0))
         self.algo_combo.current(0)
         self.algo_combo.bind("<<ComboboxSelected>>", lambda _e: self._switch_algorithm())
         options.columnconfigure(1, weight=1)
@@ -289,6 +302,13 @@ class HostComputerApp(tk.Tk):
         self._spin(params, "宽度", self.width_var, 40, 400, 0)
         self._spin(params, "工作高度", self.height_var, 30, 70, 1)
         self._spin(params, "近处行数", self.near_rows_var, 1, 70, 2)
+        self._spin(params, "偏差行", self.aim_row_var, 1, 70, 3)
+        # 参考列只影响竖线显示位置，重绘即可，无需重算帧。
+        ttk.Label(params, text="参考列", style="Muted.TLabel").grid(row=4, column=0, sticky="w")
+        guide_spin = ttk.Spinbox(params, from_=0, to=187, textvariable=self.guide_col_var, width=8, command=self._render)
+        guide_spin.grid(row=4, column=1, sticky="ew")
+        guide_spin.bind("<Return>", lambda _e: self._render())
+        guide_spin.bind("<FocusOut>", lambda _e: self._render())
         params.columnconfigure(1, weight=1)
 
         actions = ttk.LabelFrame(left, text="导出", padding=10)
@@ -319,6 +339,11 @@ class HostComputerApp(tk.Tk):
         self.canvas = tk.Canvas(viewer, background="#202a30", highlightthickness=1, highlightbackground="#cbd7da", highlightcolor="#167d89")
         self.canvas.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
         self.canvas.bind("<Configure>", lambda _e: self._render())
+        # 偏差行/参考列标线：鼠标悬停、拖拽定位
+        self.canvas.bind("<Motion>", self._on_canvas_motion)
+        self.canvas.bind("<ButtonPress-1>", self._on_canvas_press)
+        self.canvas.bind("<B1-Motion>", self._on_canvas_drag)
+        self.canvas.bind("<ButtonRelease-1>", self._on_canvas_release)
         self.info = ttk.Label(viewer, textvariable=self.status_var, style="Muted.TLabel", anchor="w")
         self.info.grid(row=2, column=0, sticky="ew", pady=(8, 0))
         self.mcu_info = ttk.Label(viewer, style="Muted.TLabel", anchor="w")
@@ -350,42 +375,89 @@ class HostComputerApp(tk.Tk):
         spin.bind("<Return>", lambda _e: self._refresh())
         spin.bind("<FocusOut>", lambda _e: self._refresh())
 
+    def _update_intersection_lock(self) -> None:
+        """锁定最先出现交点的一侧，直到该侧交点消失才允许切换。"""
+        left = self.aux_intersections["left"]
+        right = self.aux_intersections["right"]
+        if self.locked_intersection_side == "left" and left is not None:
+            return
+        if self.locked_intersection_side == "right" and right is not None:
+            return
+
+        # 原锁定侧已消失：有另一侧就立即切换；两侧都无则解除锁定。
+        if left is None and right is None:
+            self.locked_intersection_side = None
+        elif left is None:
+            self.locked_intersection_side = "right"
+        elif right is None:
+            self.locked_intersection_side = "left"
+        else:
+            # 无锁定且两侧同帧出现时，用更靠近小车的一侧作为首次锁定侧。
+            self.locked_intersection_side = "left" if left[1] <= right[1] else "right"
+
     def _update_road_panel(self) -> None:
-        if self.result is None or self.result.road_slope is None:
+        if self.result is None:
             self.road_type_var.set("等待识别")
-            self.road_slope_var.set("斜率：--")
-            self.road_fit_rows_var.set("拟合行：--")
+            self.road_nearest_intersection_var.set("最近交点：--")
             self.road_type_value.configure(bg="#e8eff1", fg="#4d6872")
             return
 
-        short_threshold = self.road_short_threshold_var.get()
-        curve_threshold = self.road_curve_threshold_var.get()
-        slope = self.result.road_slope
-        abs_slope = abs(slope)
-        self.road_slope_var.set(f"斜率：{slope:+.3f}   |斜率|：{abs_slope:.3f}")
-        self.road_fit_rows_var.set(f"拟合行：{self.result.slope_fit_rows}")
-
-        if short_threshold <= 0 or curve_threshold <= short_threshold:
+        curve_threshold = self.road_curve_intersection_threshold_var.get()
+        short_threshold = self.road_short_intersection_threshold_var.get()
+        self.road_intersection_thresholds_var.set(
+            f"弯道≤{curve_threshold} · 短直道≤{short_threshold}"
+        )
+        if curve_threshold < 0 or short_threshold <= curve_threshold:
             self.road_type_var.set("阈值设置错误")
+            self.road_nearest_intersection_var.set("最近交点：--")
             self.road_type_value.configure(bg="#f9ead9", fg="#a15a16")
             return
-        if abs_slope < short_threshold:
+
+        active_point = self.aux_intersections.get(self.locked_intersection_side)
+        if active_point is None:
+            self.road_nearest_intersection_var.set("最近交点：无")
             road_type, bg, fg = "直道", "#e5f3eb", "#287248"
-        elif abs_slope < curve_threshold:
-            road_type, bg, fg = "短直道", "#fff1d6", "#95611b"
         else:
-            road_type, bg, fg = "弯道", "#f8e4e8", "#a13a4b"
+            active_row = active_point[1]
+            active_name = "左侧" if self.locked_intersection_side == "left" else "右侧"
+            self.road_nearest_intersection_var.set(f"锁定{active_name}：{active_row:.1f} 行")
+            if active_row <= curve_threshold:
+                road_type, bg, fg = "弯道", "#f8e4e8", "#a13a4b"
+            elif active_row <= short_threshold:
+                road_type, bg, fg = "短直道", "#fff1d6", "#95611b"
+            else:
+                road_type, bg, fg = "直道", "#e5f3eb", "#287248"
         if self.result.cross_active:
             road_type += " · 十字补线"
         self.road_type_var.set(road_type)
         self.road_type_value.configure(bg=bg, fg=fg)
+
+    def _update_aux_intersection_info(self) -> None:
+        """显示左右辅助线交点及其先后方向；道路类型由最近交点行号决定。"""
+        left = self.aux_intersections["left"]
+        right = self.aux_intersections["right"]
+        left_text = "--" if left is None else f"{left[1]:.1f}"
+        right_text = "--" if right is None else f"{right[1]:.1f}"
+        if self.locked_intersection_side is None:
+            summary = "无交点"
+        elif self.locked_intersection_side == "left":
+            summary = "右转（锁定左侧）"
+        else:
+            summary = "左转（锁定右侧）"
+        self.aux_intersection_var.set(
+            f"辅助线交点：左 {left_text}  右 {right_text}  · {summary}"
+        )
 
     def _switch_algorithm(self) -> None:
         """MyCar is the only retained algorithm; reset it for the current frame."""
         self.algo_index = 1
         self.algorithm = MyCarLineFitAlgorithm()
         self.algorithm.reset()
+        self._reset_intersection_lock()
         self._load_current_frame()
+
+    def _reset_intersection_lock(self) -> None:
+        self.locked_intersection_side = None
 
     def _choose_dataset(self) -> None:
         folder = filedialog.askdirectory(initialdir=self.dataset_root, title="选择 PVC 数据集文件夹")
@@ -414,6 +486,7 @@ class HostComputerApp(tk.Tk):
             return
         self.files = list_bmp_files(self.groups[idx])
         self.algorithm.reset()
+        self._reset_intersection_lock()
         self.current_index = 0
         self.frame_jump_spin.configure(to=max(1, len(self.files)))
         self.frame_slider.configure(to=max(1, len(self.files)))
@@ -421,8 +494,7 @@ class HostComputerApp(tk.Tk):
         self.frame_slider_var.set(1)
         self.file_list.delete(0, tk.END)
         for path in self.files:
-            marker = "[标] " if self.annotations.get(self._annotation_key(path)) else ""
-            self.file_list.insert(tk.END, marker + os.path.basename(path))
+            self.file_list.insert(tk.END, os.path.basename(path))
         if self.files:
             self.file_list.selection_set(0)
             self._load_current_frame()
@@ -433,6 +505,9 @@ class HostComputerApp(tk.Tk):
             target = int(selection[0])
             if abs(target - self.current_index) > 1:
                 self.algorithm.reset()
+                self._reset_intersection_lock()
+            elif target <= self.current_index:
+                self._reset_intersection_lock()
             self.current_index = target
             self._load_current_frame()
 
@@ -442,6 +517,9 @@ class HostComputerApp(tk.Tk):
         target = (self.current_index + delta) % len(self.files)
         if abs(target - self.current_index) > 1:
             self.algorithm.reset()
+            self._reset_intersection_lock()
+        elif delta < 0:
+            self._reset_intersection_lock()
         self.current_index = target
         self.file_list.selection_clear(0, tk.END)
         self.file_list.selection_set(self.current_index)
@@ -460,6 +538,9 @@ class HostComputerApp(tk.Tk):
         target = max(0, min(len(self.files) - 1, target))
         if abs(target - self.current_index) > 1:
             self.algorithm.reset()
+            self._reset_intersection_lock()
+        elif target <= self.current_index:
+            self._reset_intersection_lock()
         self.current_index = target
         self.file_list.selection_clear(0, tk.END)
         self.file_list.selection_set(self.current_index)
@@ -478,9 +559,6 @@ class HostComputerApp(tk.Tk):
         self._jump_to_frame()
 
     def _toggle_play(self) -> None:
-        if self.annotation_mode_var.get():
-            self.annotation_mode_var.set(False)
-            self._toggle_annotation_mode()
         self.playing = not self.playing
         self.play_button.configure(text="暂停" if self.playing else "播放")
         if self.playing:
@@ -513,12 +591,14 @@ class HostComputerApp(tk.Tk):
             messagebox.showerror("加载失败", str(exc))
 
     def _adapt_loaded_image(self, gray: list[list[int]]) -> list[list[int]]:
-        """MyCar 将正常图片旋转180°，数组、算法和UI统一使用MCU方向。"""
+        """BMP 已是摄像头原始方向（row0=小车近处），只拉伸不旋转。
+        数组、算法统一使用 MCU 方向（row0=近处），与单片机一致。
+        显示时由 _display_image 旋转180°还原小车视角。
+        """
         width = self.width_var.get()
         height = self.height_var.get()
         mcu_rows = min(height, MyCarLineFitAlgorithm.simulation_height)
-        normal_image = adapt_image(gray, "stretch", width, mcu_rows)
-        return [row[::-1] for row in normal_image[::-1]]
+        return adapt_image(gray, "stretch", width, mcu_rows)
 
     def _refresh(self) -> None:
         if not self.files:
@@ -529,12 +609,15 @@ class HostComputerApp(tk.Tk):
         if self.loaded_gray is None:
             return
         self.result = self.algorithm.process(self.loaded_gray, self._params())
+        self.aux_intersections = self._find_aux_intersections()
+        self._update_intersection_lock()
 
     def _params(self) -> AlgorithmParams:
         return AlgorithmParams(
             image_width=self.width_var.get(),
             image_height=self.height_var.get(),
             near_rows=self.near_rows_var.get(),
+            aim_row=self.aim_row_var.get(),
             white_is_road=self.white_is_road_var.get(),
         )
 
@@ -545,6 +628,8 @@ class HostComputerApp(tk.Tk):
             return
         overlay = self._overlay_points() if self.overlay_var.get() else []
         display_gray = self._display_image(self.loaded_gray)
+        if not self.show_track_var.get():
+            display_gray = [[255] * len(display_gray[0]) for _ in display_gray]
         display_overlay = [
             (*self._display_point(column, row, len(display_gray[0]), len(display_gray)), color)
             for column, row, color in overlay
@@ -556,10 +641,7 @@ class HostComputerApp(tk.Tk):
         src_h = self.photo.height()
         can_w = max(1, self.canvas.winfo_width())
         can_h = max(1, self.canvas.winfo_height())
-        show_legend = self.overlay_var.get() or (
-            self.annotation_visible_var.get()
-            and (self.annotation_mode_var.get() or self._current_annotation())
-        )
+        show_legend = self.overlay_var.get()
         # 图例横向放在顶部；其余区域全部留给图像，避免浪费左右宽度。
         legend_entries = self._legend_entries() if show_legend else []
         legend_columns = max(1, (can_w - 28) // 145)
@@ -576,12 +658,17 @@ class HostComputerApp(tk.Tk):
         y = legend_space + (image_area_h - src_h * scale) // 2
         self.image_render_rect = (x, y, src_w, src_h, scale)
         self.canvas.create_image(x, y, image=self.photo, anchor="nw")
+        if self.overlay_var.get():
+            self._draw_regression_lines(x, y, src_w, src_h, scale)
+            self._draw_aux_intersections(x, y, src_w, src_h, scale)
         if self.overlay_var.get() and self.show_cross_turn_points_var.get():
             self._draw_cross_turn_points(x, y, src_w, src_h, scale)
-        if self.overlay_var.get() or self.annotation_mode_var.get():
+        if self.overlay_var.get():
             self._draw_control_boundary(x, y, src_w * scale, src_h, scale)
-        if self.annotation_visible_var.get():
-            self._draw_annotation(x, y, src_w, src_h, scale)
+        if self.overlay_var.get() and self.show_aim_row_var.get():
+            self._draw_aim_row_line(x, y, src_w, src_h, scale)
+        if self.overlay_var.get() and self.show_guide_col_var.get():
+            self._draw_guide_col_line(x, y, src_w, src_h, scale)
         if show_legend:
             self._draw_legend()
 
@@ -607,7 +694,6 @@ class HostComputerApp(tk.Tk):
         if self.algo_index == 1:
             # MyCar 的画面本身就是 MCU 的 70 行，不需要额外分割线。
             return
-
         # 原始算法：控制分界线
         boundary_row = max(0, source_height - near_rows * 2)
         boundary_y = image_y + boundary_row * scale
@@ -642,6 +728,261 @@ class HostComputerApp(tk.Tk):
             anchor="e",
             font=("Microsoft YaHei UI", 9, "bold"),
         )
+
+    def _draw_aim_row_line(
+        self, image_x: int, image_y: int, width: int, height: int, scale: int
+    ) -> None:
+        """绘制黄色横线，标记偏差计算行（MCU g_aim_row，1-based）。"""
+        aim = max(1, min(height, self.aim_row_var.get()))
+        mcu_row = aim - 1
+        _col, display_row = self._display_point(0, mcu_row, width, height)
+        y = image_y + display_row * scale + scale // 2
+        x1 = image_x
+        x2 = image_x + width * scale
+
+        # 深色描边 + 亮黄主线，保证在黑白画面上清晰可见。
+        self.canvas.create_line(x1, y, x2, y, fill="#17242b", width=4)
+        self.canvas.create_line(x1, y, x2, y, fill="#ffd400", width=2)
+
+        self.canvas.create_rectangle(
+            x2 - 86, y - 9, x2, y + 9,
+            fill="#17242b", outline="#17242b",
+        )
+        self.canvas.create_text(
+            x2 - 6, y,
+            text=f"偏差行 {aim}",
+            fill="#ffd400", anchor="e",
+            font=("Microsoft YaHei UI", 9, "bold"),
+        )
+
+    def _draw_guide_col_line(
+        self, image_x: int, image_y: int, width: int, height: int, scale: int
+    ) -> None:
+        """绘制黄色竖线，标记参考列（小车视角：最左187/最右0）。"""
+        col = max(0, min(width - 1, self.guide_col_var.get()))
+        display_col, _row = self._display_point(col, 0, width, height)
+        x = image_x + display_col * scale + scale // 2
+        y1 = image_y
+        y2 = image_y + height * scale
+
+        # 深色描边 + 亮黄主线，保证在黑白画面上清晰可见。
+        self.canvas.create_line(x, y1, x, y2, fill="#17242b", width=4)
+        self.canvas.create_line(x, y1, x, y2, fill="#ffd400", width=2)
+
+        self.canvas.create_rectangle(
+            x - 48, y2 - 18, x + 48, y2,
+            fill="#17242b", outline="#17242b",
+        )
+        self.canvas.create_text(
+            x, y2 - 9,
+            text=f"列 {col}",
+            fill="#ffd400", anchor="center",
+            font=("Microsoft YaHei UI", 9, "bold"),
+        )
+
+    # ─── 偏差行/参考列标线拖拽 ─────────────────────────────
+    def _hit_marker(self, canvas_x: int, canvas_y: int) -> str | None:
+        """判断鼠标是否靠近偏差行横线或参考列竖线，返回目标标识。"""
+        if self.image_render_rect is None or self.result is None:
+            return None
+        image_x, image_y, width, height, scale = self.image_render_rect
+        tol = max(6, scale // 2)
+
+        if self.show_aim_row_var.get():
+            aim = self.aim_row_var.get()
+            _c, display_row = self._display_point(0, aim - 1, width, height)
+            aim_y = image_y + display_row * scale + scale // 2
+            if abs(canvas_y - aim_y) <= tol:
+                return "aim"
+
+        if self.show_guide_col_var.get():
+            col = self.guide_col_var.get()
+            display_col, _r = self._display_point(col, 0, width, height)
+            col_x = image_x + display_col * scale + scale // 2
+            if abs(canvas_x - col_x) <= tol:
+                return "col"
+        return None
+
+    def _on_canvas_motion(self, event: tk.Event) -> None:
+        if not self.overlay_var.get():
+            self.canvas.configure(cursor="")
+            return
+        target = self._hit_marker(event.x, event.y)
+        cursor = ""
+        if target == "aim":
+            cursor = "sb_v_double_arrow"
+        elif target == "col":
+            cursor = "sb_h_double_arrow"
+        self.canvas.configure(cursor=cursor)
+
+    def _on_canvas_press(self, event: tk.Event) -> None:
+        # annotation_mode_var 可能未定义（旧版标注功能残留），安全判断。
+        if getattr(self, "annotation_mode_var", None) is not None \
+                and self.annotation_mode_var.get():
+            return
+        self.drag_target = self._hit_marker(event.x, event.y)
+        self.drag_start = (event.x, event.y)
+
+    def _on_canvas_drag(self, event: tk.Event) -> None:
+        if self.drag_target is None or self.result is None:
+            return
+        point = self._canvas_to_image(event.x, event.y)
+        if point is None:
+            return
+        column, row = point
+        if self.drag_target == "aim":
+            aim = max(1, min(self.result.height, row + 1))
+            if aim != self.aim_row_var.get():
+                self.aim_row_var.set(aim)
+                self._process_loaded()   # 偏差行变化 → 重新计算偏差
+                self._render()
+        elif self.drag_target == "col":
+            col = max(0, min(self.result.width - 1, column))
+            if col != self.guide_col_var.get():
+                self.guide_col_var.set(col)
+                self._render()
+
+    def _on_canvas_release(self, _event: tk.Event) -> None:
+        self.drag_target = None
+        self.drag_start = None
+
+    @staticmethod
+    def _mcu_regression(points: list[int], startline: int, endline: int) -> tuple[float, float]:
+        """按 MCU regression() 复现：endline 不参与，平均值先做整数除法。"""
+        startline = max(0, startline)
+        endline = min(69, endline, len(points))
+        sumlines = endline - startline
+        if sumlines <= 0:
+            return 0.0, 0.0
+
+        sum_x = sum(range(startline, endline))
+        sum_y = sum(points[row] for row in range(startline, endline))
+        average_x = float(sum_x // sumlines)
+        average_y = float(sum_y // sumlines)
+        sum_up = sum(
+            (points[row] - average_y) * (row - average_x)
+            for row in range(startline, endline)
+        )
+        sum_down = sum((row - average_x) * (row - average_x) for row in range(startline, endline))
+        b = 0.0 if sum_down == 0 else sum_up / sum_down
+        a = average_y - b * average_x
+        return a, b
+
+    def _auxiliary_line_parameters(self) -> tuple[float, float, float, float] | None:
+        """返回小车视角的左/右辅助线 (A_left, B_left, A_right, B_right)。"""
+        if self.result is None:
+            return None
+        startline, endline = 20, min(50, self.result.height)
+        if endline - startline < 2:
+            return None
+        _left_a, left_b = self._mcu_regression(self.result.left_edge, startline, endline)
+        _right_a, right_b = self._mcu_regression(self.result.right_edge, startline, endline)
+        aux_left_b = max(-1.2, min(-0.35, left_b))
+        aux_right_b = max(0.35, min(1.2, right_b))
+        # MyCar 数组列号与小车视角左右相反：小车左边界列号更大。
+        # 因此向赛道内侧偏移 15 px 时，左辅助线减、右辅助线加。
+        aux_left_a = self.result.left_edge[0] - 13
+        aux_right_a = self.result.right_edge[0] + 13
+        return aux_left_a, aux_left_b, aux_right_a, aux_right_b
+
+    @staticmethod
+    def _first_line_intersection(
+        edge: list[int], intercept: float, slope: float
+    ) -> tuple[float, float] | None:
+        """按行号从小到大寻找边界折线与辅助直线的第一个交点。"""
+        if not edge:
+            return None
+        previous_delta = edge[0] - intercept
+        if abs(previous_delta) < 1e-6:
+            return intercept, 0.0
+        for row in range(1, len(edge)):
+            line_column = intercept + slope * row
+            delta = edge[row] - line_column
+            if abs(delta) < 1e-6:
+                return line_column, float(row)
+            if previous_delta * delta < 0.0:
+                ratio = abs(previous_delta) / (abs(previous_delta) + abs(delta))
+                intersection_row = (row - 1) + ratio
+                return intercept + slope * intersection_row, intersection_row
+            previous_delta = delta
+        return None
+
+    def _find_aux_intersections(self) -> dict[str, tuple[float, float] | None]:
+        """同时计算小车左右两侧：辅助线与对应边界的最近交点。"""
+        params = self._auxiliary_line_parameters()
+        if self.result is None or params is None:
+            return {"left": None, "right": None}
+        left_a, left_b, right_a, right_b = params
+        return {
+            "left": self._first_line_intersection(self.result.left_edge, left_a, left_b),
+            "right": self._first_line_intersection(self.result.right_edge, right_a, right_b),
+        }
+
+    def _draw_regression_lines(
+        self, image_x: int, image_y: int, width: int, height: int, scale: int
+    ) -> None:
+        """显示 MCU regression() 的辅助左、辅助右两条诊断拟合线。"""
+        if self.result is None:
+            return
+        aux_params = self._auxiliary_line_parameters()
+        if aux_params is None:
+            return
+        aux_left_a, aux_left_b, aux_right_a, aux_right_b = aux_params
+
+        lines = (
+            (self.show_regression_aux_left_var.get(), aux_left_a, aux_left_b, "#ff4fa3", 2, (5, 3)),
+            (self.show_regression_aux_right_var.get(), aux_right_a, aux_right_b, "#a94dff", 2, (5, 3)),
+        )
+        for enabled, intercept, slope, color, line_width, dash in lines:
+            if not enabled:
+                continue
+            coords: list[int] = []
+            for row in range(height):
+                column = intercept + slope * row
+                display_column, display_row = self._display_point(
+                    round(column), row, width, height
+                )
+                coords.extend((
+                    image_x + display_column * scale + scale // 2,
+                    image_y + display_row * scale + scale // 2,
+                ))
+            self.canvas.create_line(*coords, fill="#17242b", width=line_width + 2, dash=dash)
+            self.canvas.create_line(*coords, fill=color, width=line_width, dash=dash)
+
+    def _draw_aux_intersections(
+        self, image_x: int, image_y: int, width: int, height: int, scale: int
+    ) -> None:
+        """标出左右辅助线交点；当前锁定侧用更大圆圈强调。"""
+        left = self.aux_intersections["left"]
+        right = self.aux_intersections["right"]
+        items = (
+            ("left", left, self.show_regression_aux_left_var.get(), "左交", "#ff4fa3"),
+            ("right", right, self.show_regression_aux_right_var.get(), "右交", "#a94dff"),
+        )
+        for _side, point, enabled, label, color in items:
+            if point is None or not enabled:
+                continue
+            column, row = point
+            display_column, display_row = self._display_point(
+                round(column), round(row), width, height
+            )
+            x = image_x + display_column * scale + scale // 2
+            y = image_y + display_row * scale + scale // 2
+            is_locked = _side == self.locked_intersection_side
+            radius = max(5, scale * (4 if is_locked else 3))
+            self.canvas.create_oval(
+                x - radius, y - radius, x + radius, y + radius,
+                fill="#17242b", outline="#17242b", width=1,
+            )
+            self.canvas.create_oval(
+                x - radius + 3, y - radius + 3, x + radius - 3, y + radius - 3,
+                fill=color, outline=color, width=1,
+            )
+            self.canvas.create_text(
+                x + radius + 4, y - radius - 3,
+                text=f"{label} r={row:.1f}", fill=color, anchor="sw",
+                font=("Microsoft YaHei UI", 9, "bold"),
+            )
 
     def _draw_cross_turn_points(
         self, image_x: int, image_y: int, width: int, height: int, scale: int
@@ -691,6 +1032,11 @@ class HostComputerApp(tk.Tk):
             entries.append(("右边界", "#288cff"))
         if self.show_center_line_var.get():
             entries.append(("中线", "#1eff50"))
+        regression_entries = (
+            (self.show_regression_aux_left_var.get(), "辅助左线", "#ff4fa3"),
+            (self.show_regression_aux_right_var.get(), "辅助右线", "#a94dff"),
+        )
+        entries.extend((label, color) for enabled, label, color in regression_entries if enabled)
         if self.result is not None and self.result.longest_white_left_col >= 0:
             if self.show_left_longest_var.get():
                 entries.append(("左最长白列", "#ffc000"))
@@ -705,13 +1051,13 @@ class HostComputerApp(tk.Tk):
         # 原始算法才有"控制分界"概念
         if self.algo_index == 0:
             entries.append(("控制分界", "#f2b72f"))
-        if self.annotation_visible_var.get() and (
-            self.annotation_mode_var.get() or self._current_annotation()
-        ):
-            entries.append(("人工中线", "#ff4fa3"))
         if (self.result is not None and self.result.scene_name == "crossroad"
                 and self.show_road_target_var.get()):
             entries.append(("路口目标", "#00a990"))
+        if self.show_aim_row_var.get():
+            entries.append(("偏差行", "#ffd400"))
+        if self.show_guide_col_var.get():
+            entries.append(("参考列", "#ffd400"))
         return entries
 
     def _draw_legend(self) -> None:
@@ -776,7 +1122,6 @@ class HostComputerApp(tk.Tk):
             self.playing = False
             self.play_button.configure(text="播放")
         self.canvas.configure(cursor="crosshair" if enabled else "")
-        self._update_annotation_status()
         self._render()
 
     def _toggle_annotation_visibility(self) -> None:
@@ -813,7 +1158,6 @@ class HostComputerApp(tk.Tk):
         self.annotation_last_point = None
         self._save_annotations()
         self._refresh_annotation_marker()
-        self._update_annotation_status()
 
     def _canvas_to_image(self, canvas_x: int, canvas_y: int) -> tuple[int, int] | None:
         if self.image_render_rect is None:
@@ -1032,10 +1376,6 @@ class HostComputerApp(tk.Tk):
                 continue
             color = CROSS_COLOR if is_center_repaired else (30, 255, 80)
             points.append((center, y, color))
-            if 0 <= center - 1:
-                points.append((center - 1, y, color))
-            if center + 1 < self.result.width:
-                points.append((center + 1, y, color))
 
         # 最长白列是左右搜线的起始基准，用虚线避免遮挡边界和中线。
         longest_cols = (
@@ -1067,6 +1407,7 @@ class HostComputerApp(tk.Tk):
         if self.result is None or not self.files:
             return
         self._update_road_panel()
+        self._update_aux_intersection_info()
         path = self.files[self.current_index]
         self.frame_var.set(f"{self.current_index + 1:04d} / {len(self.files):04d} · {os.path.basename(path)}")
         self.frame_position_var.set(f"第 {self.current_index + 1} / {len(self.files)} 张")
@@ -1102,8 +1443,6 @@ class HostComputerApp(tk.Tk):
             f"Otsu {self.result.thresholds}"
             + status_suffix
         )
-        self._update_annotation_status()
-
     def _export_current_csv(self) -> None:
         if self.result is None or not self.files:
             return

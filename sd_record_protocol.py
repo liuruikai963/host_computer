@@ -31,7 +31,7 @@ class RecordHeader:
 class RuntimeData:
     deviation: int; motor_left: int; motor_right: int; road_type: int
     otsu_threshold: int; line_valid: int; cross_active: int; near_avg: int; aim_row: int
-    pd_output: float; gyro_output: float; slope: float; gyro_z: float; frame_copy: int
+    pd_output: float; gyro_output: float; lock_row: float; gyro_z: float; frame_copy: int
 
 
 @dataclass(frozen=True)
@@ -121,7 +121,7 @@ class RecordArchive:
         self.binary: BinaryIO = open(os.path.join(self.path, "record.bin"), "wb")
         self.binary.write(_header_bytes(header))
         self.csv = open(os.path.join(self.path, "runtime.csv"), "w", newline="", encoding="utf-8-sig")
-        self.writer = csv.writer(self.csv); self.writer.writerow(["frame","timestamp_ms","deviation","motor_left","motor_right","road_type","otsu_threshold","line_valid","cross_active","near_avg","aim_row","pd_output","gyro_output","slope","gyro_z"])
+        self.writer = csv.writer(self.csv); self.writer.writerow(["frame","timestamp_ms","deviation","motor_left","motor_right","road_type","otsu_threshold","line_valid","cross_active","near_avg","aim_row","pd_output","gyro_output","lock_row","gyro_z"])
         self.header = header
 
     def append_raw(self, raw: bytes) -> None:
@@ -131,7 +131,7 @@ class RecordArchive:
     def append_derivative(self, frame: RecordFrame) -> None:
         """Slow BMP/CSV export, intentionally kept off the UART receive path."""
         write_bmp(os.path.join(self.frames_path, f"{frame.index:06d}.bmp"), frame.image)
-        r = frame.runtime; self.writer.writerow([frame.index, frame.timestamp_ms, r.deviation, r.motor_left, r.motor_right, r.road_type, r.otsu_threshold, r.line_valid, r.cross_active, r.near_avg, r.aim_row, r.pd_output, r.gyro_output, r.slope, r.gyro_z])
+        r = frame.runtime; self.writer.writerow([frame.index, frame.timestamp_ms, r.deviation, r.motor_left, r.motor_right, r.road_type, r.otsu_threshold, r.line_valid, r.cross_active, r.near_avg, r.aim_row, r.pd_output, r.gyro_output, r.lock_row, r.gyro_z])
 
     def close(self, status: str, received: int, crc_errors: int = 0, missing_frames: list[int] | None = None) -> None:
         self.binary.close(); self.csv.close()

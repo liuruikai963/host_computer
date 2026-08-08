@@ -2,7 +2,7 @@
 mycar_algorithm.py
 
 最长白列搜线法 —— 与 MCU 当前逻辑一致。
-  - 全局 Otsu 二值化 + 3x3 均值滤波
+  - 全局 Otsu 二值化（不做空间滤波，与 MCU 一致）
   - 最长白列确定赛道底部范围
   - 逐行用「白→黑跳变」找左右边界
   - 四拐点检测 + 十字左右边界拟合补线
@@ -25,7 +25,7 @@ class MyCarLineFitAlgorithm:
     return_line_jump = 20
     return_line_min_valid = 3
     upper_cross_fit_points = 8
-    upper_cross_stop_valid_rows = 5
+    upper_cross_stop_valid_rows = 10
     upper_cross_pair_row_diff = 30
 
     def __init__(self) -> None:
@@ -33,21 +33,6 @@ class MyCarLineFitAlgorithm:
 
     def reset(self) -> None:
         pass
-
-    # ─── 3x3 均值滤波 ────────────────────────────────────────
-    @staticmethod
-    def _mean_filter(src: GrayImage, h: int, w: int) -> list[list[int]]:
-        out: list[list[int]] = [[0] * w for _ in range(h)]
-        for row in range(h):
-            for col in range(w):
-                if row == 0 or row == h - 1 or col == 0 or col == w - 1:
-                    out[row][col] = src[row][col]
-                else:
-                    s = (src[row - 1][col - 1] + src[row - 1][col] + src[row - 1][col + 1] +
-                         src[row][col - 1]     + src[row][col]     + src[row][col + 1] +
-                         src[row + 1][col - 1] + src[row + 1][col] + src[row + 1][col + 1])
-                    out[row][col] = s // 9
-        return out
 
     # ─── 全局 Otsu ────────────────────────────────────────────
     @staticmethod
@@ -108,17 +93,19 @@ class MyCarLineFitAlgorithm:
             col_white_count[col] = cnt
 
         # 第二步：左最长白列（小车左=数组大列号侧）：右→左扫描，取右侧最长白列。
+        # 排除最左25列(0~24)与最右25列(162~187)，最长白列只能落在 [25, 162]。
         left_max_count = 0
         left_max_col = mid
-        for col in range(w - 1, -1, -1):
+        for col in range(w - 26, 24, -1):
             if col_white_count[col] > left_max_count:
                 left_max_count = col_white_count[col]
                 left_max_col = col
 
         # 右最长白列（小车右=数组小列号侧）：左→右扫描，取左侧最长白列。
+        # 排除最左25列(0~24)与最右25列(162~187)，最长白列只能落在 [25, 162]。
         right_max_count = 0
         right_max_col = mid
-        for col in range(w):
+        for col in range(25, w - 25):
             if col_white_count[col] > right_max_count:
                 right_max_count = col_white_count[col]
                 right_max_col = col
@@ -272,8 +259,8 @@ class MyCarLineFitAlgorithm:
         if up <= 0:
             return -1
         for i in range(up - 1, 0, -1):
-            if (abs(edge[i] - edge[i - 1]) < 5
-                    and abs(edge[i + 1] - edge[i]) < 5
+            if (abs(edge[i] - edge[i - 1]) < 3
+                    and abs(edge[i + 1] - edge[i]) < 3
                     and edge[i + 2] - edge[i + 1] > 3
                     and valid[i + 1]
                     and edge[i + 1] < w - 8):
@@ -288,8 +275,8 @@ class MyCarLineFitAlgorithm:
         if up <= 0:
             return -1
         for i in range(up - 1, 0, -1):
-            if (abs(edge[i] - edge[i - 1]) < 5
-                    and abs(edge[i + 1] - edge[i]) < 5
+            if (abs(edge[i] - edge[i - 1]) < 3
+                    and abs(edge[i + 1] - edge[i]) < 3
                     and edge[i + 2] - edge[i + 1] < -3
                     and valid[i + 1]
                     and edge[i + 1] > 2):
@@ -328,6 +315,10 @@ class MyCarLineFitAlgorithm:
         groups = []
         left_index = 0
         right_index = 0
+        paired_left_indices: set[int] = set()
+        paired_right_indices: set[int] = set()
+
+        # 第一步：双拐点配对（保持原有逻辑）
         while left_index < len(left_ups) and right_index < len(right_ups):
             left_up = left_ups[left_index]
             right_up = right_ups[right_index]
@@ -347,8 +338,30 @@ class MyCarLineFitAlgorithm:
                 "diff" if left_down >= 0 else "none", "diff",
                 "diff" if right_down >= 0 else "none", "diff",
             ))
+            paired_left_indices.add(left_index)
+            paired_right_indices.add(right_index)
             left_index += 1
             right_index += 1
+
+        # 第二步：单侧上拐点也生成拐点组，允许单拐点补线
+        for li, lu in enumerate(left_ups):
+            if li in paired_left_indices:
+                continue
+            ld = cls._find_left_down_from_up(left, left_valid, h, w, lu)
+            groups.append((
+                ld, lu, -1, -1,
+                "diff" if ld >= 0 else "none", "diff",
+                "none", "none",
+            ))
+        for ri, ru in enumerate(right_ups):
+            if ri in paired_right_indices:
+                continue
+            rd = cls._find_right_down_from_up(right, right_valid, h, ru)
+            groups.append((
+                -1, -1, rd, ru,
+                "none", "none",
+                "diff" if rd >= 0 else "none", "diff",
+            ))
         return groups
 
     @staticmethod
@@ -453,43 +466,69 @@ class MyCarLineFitAlgorithm:
             and right_down < right_up
         )
 
-        if left_has_pair:
-            # 左下、左上两个拐点确定4个实际采样位置。
-            left_fit = cls._fit_four_points(
-                left, left_down - 2, left_down, left_up, left_up + 2)
-            left_start = left_down
-        else:
-            left_rows = list(range(left_up, left_up + point_count))
-            if (left_rows[-1] >= h
-                    or not all(left_valid[row] for row in left_rows)):
-                return False, repaired_left, repaired_right, repaired_center
-            left_fit = cls._fit_edge_points(left, left_rows)
-            left_start = cls._find_upper_repair_start(
-                left_valid, left_up, cls.upper_cross_stop_valid_rows)
+        left_usable = (corner_sources[1] == "diff" and left_up >= 0)
+        right_usable = (corner_sources[3] == "diff" and right_up >= 0)
 
-        if right_has_pair:
-            # 右下、右上两个拐点确定4个实际采样位置。
-            right_fit = cls._fit_four_points(
-                right, right_down - 2, right_down, right_up, right_up + 2)
-            right_start = right_down
-        else:
-            right_rows = list(range(right_up, right_up + point_count))
-            if (right_rows[-1] >= h
-                    or not all(right_valid[row] for row in right_rows)):
-                return False, repaired_left, repaired_right, repaired_center
-            right_fit = cls._fit_edge_points(right, right_rows)
-            right_start = cls._find_upper_repair_start(
-                right_valid, right_up, cls.upper_cross_stop_valid_rows)
+        left_fit: tuple[float, float] | None = None
+        right_fit: tuple[float, float] | None = None
+        left_start = 0
+        right_start = 0
 
-        if left_fit is None or right_fit is None:
+        if left_usable:
+            if left_has_pair:
+                left_fit = cls._fit_four_points(
+                    left, left_down - 2, left_down, left_up, left_up + 2)
+                left_start = left_down
+            else:
+                left_rows = list(range(left_up, left_up + point_count))
+                if left_rows[-1] >= h or not all(left_valid[row] for row in left_rows):
+                    # 左侧远端8点不满足，放弃左单侧补线
+                    left_usable = False
+                else:
+                    left_fit = cls._fit_edge_points(left, left_rows)
+                    left_start = cls._find_upper_repair_start(
+                        left_valid, left_up, cls.upper_cross_stop_valid_rows)
+            if left_fit is None:
+                left_usable = False
+
+        if right_usable:
+            if right_has_pair:
+                right_fit = cls._fit_four_points(
+                    right, right_down - 2, right_down, right_up, right_up + 2)
+                right_start = right_down
+            else:
+                right_rows = list(range(right_up, right_up + point_count))
+                if right_rows[-1] >= h or not all(right_valid[row] for row in right_rows):
+                    # 右侧远端8点不满足，放弃右单侧补线
+                    right_usable = False
+                else:
+                    right_fit = cls._fit_edge_points(right, right_rows)
+                    right_start = cls._find_upper_repair_start(
+                        right_valid, right_up, cls.upper_cross_stop_valid_rows)
+            if right_fit is None:
+                right_usable = False
+
+        if not left_usable and not right_usable:
             return False, repaired_left, repaired_right, repaired_center
 
-        repaired_left = cls._repair_edge(
-            left, left_start, left_up, left_fit[0], left_fit[1], w, True)
-        repaired_right = cls._repair_edge(
-            right, right_start, right_up, right_fit[0], right_fit[1], w, False)
+        if left_usable and left_fit is not None:
+            repaired_left = cls._repair_edge(
+                left, left_start, left_up, left_fit[0], left_fit[1], w, True)
+        if right_usable and right_fit is not None:
+            repaired_right = cls._repair_edge(
+                right, right_start, right_up, right_fit[0], right_fit[1], w, False)
 
-        for row in range(min(left_start, right_start), max(left_up, right_up)):
+        repair_start = h
+        repair_end = 0
+        if left_usable:
+            repair_start = min(repair_start, left_start)
+            repair_end = max(repair_end, left_up)
+        if right_usable:
+            repair_start = min(repair_start, right_start)
+            repair_end = max(repair_end, right_up)
+        repair_start = max(0, repair_start)
+        repair_end = min(h, repair_end)
+        for row in range(repair_start, repair_end):
             if repaired_left[row] or repaired_right[row]:
                 center[row] = (left[row] + right[row]) // 2
                 repaired_center[row] = True
@@ -607,6 +646,17 @@ class MyCarLineFitAlgorithm:
                 return cls._repair_cross_hybrid(
                     left, right, center, left_valid, right_valid,
                     corners, corner_sources, h, w)
+
+            # 单上拐点模式：只要左上或右上其中一个可靠，就只补那一侧。
+            single_upper_trigger = (
+                (corner_sources[1] == "diff" and left_up >= 0)
+                or (corner_sources[3] == "diff" and right_up >= 0)
+            )
+            if single_upper_trigger:
+                return cls._repair_cross_hybrid(
+                    left, right, center, left_valid, right_valid,
+                    corners, corner_sources, h, w)
+
             return False, repaired_left, repaired_right, repaired_center
 
         left_done = left_down >= 2 and left_up <= h - 3 and left_down < left_up
@@ -655,11 +705,8 @@ class MyCarLineFitAlgorithm:
         # MyCar加载入口已经将图片旋转180°；输入、算法和UI都是MCU数组方向。
         mcu_gray = gray[display_top:]
 
-        # 1. 均值滤波
-        filtered = self._mean_filter(mcu_gray, h, w)
-
-        # 2. Otsu 阈值
-        threshold = self._otsu_threshold(filtered, h, w)
+        # 1. 全局 Otsu 阈值（与 MCU 一致：不做空间滤波，直接用原图）
+        threshold = self._otsu_threshold(mcu_gray, h, w)
 
         # 3. 左右寻线。搜线函数内部已按小车视角镜像处理（与 MCU 一致）：
         #    left  = 小车左边界 = 数组大列号侧，兜底 w-1
@@ -668,7 +715,7 @@ class MyCarLineFitAlgorithm:
         (mcu_left, mcu_right, mcu_center, mcu_left_ok, mcu_right_ok,
          valid_count, left_max_col, right_max_col,
          left_max_count, right_max_count) = \
-            self._scan_edges(filtered, h, w, threshold)
+            self._scan_edges(mcu_gray, h, w, threshold)
 
         # 4. 十字检测和补线。
         # 此处所有数组均为小车视角：row0=近车，left=小车左(数组大列号侧)、right=小车右(数组小列号侧)。
@@ -747,13 +794,11 @@ class MyCarLineFitAlgorithm:
         # 6. 丢线判断
         line_valid = valid_count >= h // 4
 
-        # 7. 偏差计算（底部 near_rows 行）
-        near_rows = params.near_rows if hasattr(params, 'near_rows') else 40
-        near_rows = max(1, min(h, near_rows))
+        # 7. 偏差计算（单行，与 MCU g_aim_row 一致）
+        aim_row = params.aim_row if hasattr(params, 'aim_row') else 35
+        dev_row = max(0, min(h - 1, aim_row - 1))   # 1-based → 下标
         if line_valid:
-            # MCU row0 是近车端，因此近处区域是数组开头 near_rows 行。
-            avg_center = sum(mcu_center[:near_rows]) // near_rows
-            deviation = w // 2 - avg_center
+            deviation = w // 2 - mcu_center[dev_row]
         else:
             deviation = 0
 
