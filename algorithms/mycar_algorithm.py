@@ -647,16 +647,7 @@ class MyCarLineFitAlgorithm:
                     left, right, center, left_valid, right_valid,
                     corners, corner_sources, h, w)
 
-            # 单上拐点模式：只要左上或右上其中一个可靠，就只补那一侧。
-            single_upper_trigger = (
-                (corner_sources[1] == "diff" and left_up >= 0)
-                or (corner_sources[3] == "diff" and right_up >= 0)
-            )
-            if single_upper_trigger:
-                return cls._repair_cross_hybrid(
-                    left, right, center, left_valid, right_valid,
-                    corners, corner_sources, h, w)
-
+            # 单上拐点补线已删除：四拐点 > 双上拐点，单侧上拐点不补线。
             return False, repaired_left, repaired_right, repaired_center
 
         left_done = left_down >= 2 and left_up <= h - 3 and left_down < left_up
@@ -747,6 +738,10 @@ class MyCarLineFitAlgorithm:
         repaired_left_mcu = [False] * h
         repaired_right_mcu = [False] * h
         repaired_center_mcu = [False] * h
+        # 保存补线/归线前的原始边界与中线，供UI"原始视图"显示对比。
+        raw_left = list(mcu_left)
+        raw_right = list(mcu_right)
+        raw_center = list(mcu_center)
         for group in corner_groups:
             group_active, group_left, group_right, group_center = self._repair_cross(
                 mcu_left, mcu_right, mcu_center,
@@ -844,6 +839,9 @@ class MyCarLineFitAlgorithm:
             cross_repaired_right=repaired_right,
             cross_repaired_center=repaired_center,
             cross_active=cross_active,
+            left_edge_raw=[0] * display_top + raw_left,
+            right_edge_raw=[max(0, w - 1)] * display_top + raw_right,
+            center_line_raw=[w // 2] * display_top + raw_center,
             road_slope=road_slope,
             slope_fit_rows=slope_fit_rows,
             longest_white_left_col=left_max_col,

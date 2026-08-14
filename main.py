@@ -82,6 +82,7 @@ class HostComputerApp(tk.Tk):
         self.show_regression_aux_right_var = tk.BooleanVar(value=True)
         self.show_aim_row_var = tk.BooleanVar(value=True)   # 偏差行黄色横线显示开关
         self.show_guide_col_var = tk.BooleanVar(value=False) # 参考列黄色竖线显示开关
+        self.show_raw_view_var = tk.BooleanVar(value=False)  # 原始视图：十字帧显示补线前边界/中线
 
         self.width_var = tk.IntVar(value=188)
         self.height_var = tk.IntVar(value=70)
@@ -96,10 +97,14 @@ class HostComputerApp(tk.Tk):
         self.deviation_var = tk.StringVar(value="-- px")
         self.road_type_var = tk.StringVar(value="等待识别")
         self.road_nearest_intersection_var = tk.StringVar(value="最近交点：--")
-        self.road_intersection_thresholds_var = tk.StringVar(value="弯道≤52 · 短直道≤57")
+        self.road_intersection_thresholds_var = tk.StringVar(value="弯道≤45 · 减速≤50")
         self.aux_intersection_var = tk.StringVar(value="辅助线交点：--")
-        self.road_curve_intersection_threshold_var = tk.IntVar(value=52)
-        self.road_short_intersection_threshold_var = tk.IntVar(value=57)
+        self.road_curve_intersection_threshold_var = tk.IntVar(value=45)
+        self.road_short_intersection_threshold_var = tk.IntVar(value=50)
+        self.long_straight_threshold_var = tk.IntVar(value=35)  # 连续直道帧数≥此值 → 长直道
+        self.prestart_frames_var = tk.IntVar(value=30)  # 模拟单片机发车等待期帧数，期间直道帧不累计
+        self.consecutive_straight_frames = 0                    # 连续直道帧计数（跨帧状态）
+        self.frame_straight_count: dict[int, int] = {}          # 每帧处理完后的计数缓存：key=下一帧索引
         self.valid_var = tk.StringVar(value="待识别")
         # MCU 运动控制参数（从 config.c 同步）
         self.mcu_cruise_speed = 13
@@ -157,6 +162,35 @@ class HostComputerApp(tk.Tk):
             font=("Microsoft YaHei UI", 17, "bold"), padx=16, pady=6,
         )
         self.road_type_value.grid(row=0, column=1, sticky="w")
+        # 弯道/减速区/长直道行数阈值：编辑后点击"确认"立即生效。
+        ttk.Label(header_road, text="弯道≤", style="HeaderSub.TLabel").grid(
+            row=0, column=2, sticky="e", padx=(16, 4)
+        )
+        self.curve_threshold_spin = ttk.Spinbox(
+            header_road, from_=0, to=70, width=4,
+            textvariable=self.road_curve_intersection_threshold_var,
+        )
+        self.curve_threshold_spin.grid(row=0, column=3, sticky="w")
+        ttk.Label(header_road, text="减速≤", style="HeaderSub.TLabel").grid(
+            row=0, column=4, sticky="e", padx=(8, 4)
+        )
+        self.short_threshold_spin = ttk.Spinbox(
+            header_road, from_=0, to=70, width=4,
+            textvariable=self.road_short_intersection_threshold_var,
+        )
+        self.short_threshold_spin.grid(row=0, column=5, sticky="w")
+        ttk.Label(header_road, text="长直道≥", style="HeaderSub.TLabel").grid(
+            row=0, column=6, sticky="e", padx=(8, 4)
+        )
+        self.long_straight_threshold_spin = ttk.Spinbox(
+            header_road, from_=0, to=999, width=5,
+            textvariable=self.long_straight_threshold_var,
+        )
+        self.long_straight_threshold_spin.grid(row=0, column=7, sticky="w")
+        ttk.Button(
+            header_road, text="确认", style="Nav.TButton",
+            command=self._confirm_road_thresholds,
+        ).grid(row=0, column=8, sticky="w", padx=(8, 0))
         ttk.Label(header_road, textvariable=self.road_nearest_intersection_var, style="HeaderSub.TLabel").grid(
             row=1, column=0, columnspan=2, sticky="w", pady=(2, 0)
         )
@@ -272,6 +306,7 @@ class HostComputerApp(tk.Tk):
             ("拟合", ("辅助左", self.show_regression_aux_left_var), None),
             ("拟合", ("辅助右", self.show_regression_aux_right_var), None),
             ("标线", ("偏差行", self.show_aim_row_var), ("参考列", self.show_guide_col_var)),
+            ("视图", ("原始", self.show_raw_view_var), None),
         )
         for row, (group, first, second) in enumerate(line_groups):
             ttk.Label(line_options, text=group, style="Muted.TLabel", width=7).grid(
@@ -375,6 +410,15 @@ class HostComputerApp(tk.Tk):
         spin.bind("<Return>", lambda _e: self._refresh())
         spin.bind("<FocusOut>", lambda _e: self._refresh())
 
+    def _confirm_road_thresholds(self) -> None:
+        """点击"确认"后立即按新阈值刷新道路判断显示。"""
+        self._update_road_panel()
+        self.status_var.set(
+            f"弯道阈值={self.road_curve_intersection_threshold_var.get()} · "
+            f"减速阈值={self.road_short_intersection_threshold_var.get()} · "
+            f"长直道阈值={self.long_straight_threshold_var.get()} 已生效"
+        )
+
     def _update_intersection_lock(self) -> None:
         """锁定最先出现交点的一侧，直到该侧交点消失才允许切换。"""
         left = self.aux_intersections["left"]
@@ -405,7 +449,7 @@ class HostComputerApp(tk.Tk):
         curve_threshold = self.road_curve_intersection_threshold_var.get()
         short_threshold = self.road_short_intersection_threshold_var.get()
         self.road_intersection_thresholds_var.set(
-            f"弯道≤{curve_threshold} · 短直道≤{short_threshold}"
+            f"弯道≤{curve_threshold} · 减速≤{short_threshold}"
         )
         if curve_threshold < 0 or short_threshold <= curve_threshold:
             self.road_type_var.set("阈值设置错误")
@@ -416,17 +460,46 @@ class HostComputerApp(tk.Tk):
         active_point = self.aux_intersections.get(self.locked_intersection_side)
         if active_point is None:
             self.road_nearest_intersection_var.set("最近交点：无")
-            road_type, bg, fg = "直道", "#e5f3eb", "#287248"
+            base = "直道"
         else:
             active_row = active_point[1]
             active_name = "左侧" if self.locked_intersection_side == "left" else "右侧"
             self.road_nearest_intersection_var.set(f"锁定{active_name}：{active_row:.1f} 行")
             if active_row <= curve_threshold:
-                road_type, bg, fg = "弯道", "#f8e4e8", "#a13a4b"
+                base = "弯道"
             elif active_row <= short_threshold:
-                road_type, bg, fg = "短直道", "#fff1d6", "#95611b"
+                base = "减速区"   # 原"短直道"判定区，现按前驱状态拆为 大减速/小减速
             else:
-                road_type, bg, fg = "直道", "#e5f3eb", "#287248"
+                base = "直道"
+        # 状态命名：
+        #   直道 → 按连续帧数拆为 短直道(<阈值) / 长直道(≥阈值)，均用直道参数
+        #   减速区 → 按进入本帧前的连续直道帧数拆为 小减速(<阈值) / 大减速(≥阈值，前驱长直道)
+        # 回退/重看帧时先从缓存恢复"进入该帧前的计数"，保证历史帧显示与首次前进完全一致。
+        if self.current_index in self.frame_straight_count:
+            self.consecutive_straight_frames = self.frame_straight_count[self.current_index]
+        prev_straight_count = self.consecutive_straight_frames
+        long_threshold = self.long_straight_threshold_var.get()
+        # 模拟单片机发车等待期：前 N 帧直道不累计（与 MCU g_prestart_ticks 冻结逻辑一致）
+        prestart = self.current_index < self.prestart_frames_var.get()
+
+        if base == "弯道":
+            road_type, bg, fg = "弯道", "#f8e4e8", "#a13a4b"
+            self.consecutive_straight_frames = 0
+        elif base == "减速区":
+            if long_threshold > 0 and prev_straight_count >= long_threshold:
+                road_type, bg, fg = "大减速", "#f9dcae", "#8a5a0d"
+            else:
+                road_type, bg, fg = "小减速", "#fff1d6", "#95611b"
+            self.consecutive_straight_frames = 0
+        else:
+            if not prestart:
+                self.consecutive_straight_frames += 1
+            if long_threshold > 0 and self.consecutive_straight_frames >= long_threshold:
+                road_type, bg, fg = "长直道", "#d9ecf7", "#1f6f9e"
+            else:
+                road_type, bg, fg = "短直道", "#e5f3eb", "#287248"
+        # 缓存处理完本帧后的计数，作为下一帧（current_index+1）进入时的状态。
+        self.frame_straight_count[self.current_index + 1] = self.consecutive_straight_frames
         if self.result.cross_active:
             road_type += " · 十字补线"
         self.road_type_var.set(road_type)
@@ -454,10 +527,16 @@ class HostComputerApp(tk.Tk):
         self.algorithm = MyCarLineFitAlgorithm()
         self.algorithm.reset()
         self._reset_intersection_lock()
+        self._reset_straight_counter()
         self._load_current_frame()
 
     def _reset_intersection_lock(self) -> None:
         self.locked_intersection_side = None
+
+    def _reset_straight_counter(self) -> None:
+        """切换数据集/算法或大跨度跳帧时，清零连续直道计数与逐帧缓存。"""
+        self.consecutive_straight_frames = 0
+        self.frame_straight_count.clear()
 
     def _choose_dataset(self) -> None:
         folder = filedialog.askdirectory(initialdir=self.dataset_root, title="选择 PVC 数据集文件夹")
@@ -487,6 +566,7 @@ class HostComputerApp(tk.Tk):
         self.files = list_bmp_files(self.groups[idx])
         self.algorithm.reset()
         self._reset_intersection_lock()
+        self._reset_straight_counter()   # 新数据集重新累积连续直道帧数
         self.current_index = 0
         self.frame_jump_spin.configure(to=max(1, len(self.files)))
         self.frame_slider.configure(to=max(1, len(self.files)))
@@ -506,6 +586,7 @@ class HostComputerApp(tk.Tk):
             if abs(target - self.current_index) > 1:
                 self.algorithm.reset()
                 self._reset_intersection_lock()
+                self._reset_straight_counter()
             elif target <= self.current_index:
                 self._reset_intersection_lock()
             self.current_index = target
@@ -518,6 +599,7 @@ class HostComputerApp(tk.Tk):
         if abs(target - self.current_index) > 1:
             self.algorithm.reset()
             self._reset_intersection_lock()
+            self._reset_straight_counter()
         elif delta < 0:
             self._reset_intersection_lock()
         self.current_index = target
@@ -539,6 +621,7 @@ class HostComputerApp(tk.Tk):
         if abs(target - self.current_index) > 1:
             self.algorithm.reset()
             self._reset_intersection_lock()
+            self._reset_straight_counter()
         elif target <= self.current_index:
             self._reset_intersection_lock()
         self.current_index = target
@@ -872,7 +955,7 @@ class HostComputerApp(tk.Tk):
         """返回小车视角的左/右辅助线 (A_left, B_left, A_right, B_right)。"""
         if self.result is None:
             return None
-        startline, endline = 20, min(50, self.result.height)
+        startline, endline = 0, min(50, self.result.height)
         if endline - startline < 2:
             return None
         _left_a, left_b = self._mcu_regression(self.result.left_edge, startline, endline)
@@ -1043,7 +1126,8 @@ class HostComputerApp(tk.Tk):
             if self.show_right_longest_var.get():
                 entries.append(("右最长白列", "#b050ff"))
         if (self.result is not None and self.result.cross_active
-                and self.show_cross_repair_var.get()):
+                and self.show_cross_repair_var.get()
+                and not self.show_raw_view_var.get()):
             entries.append(("十字补线", "#00a990"))
         if (self.result is not None and self.result.cross_turn_points
                 and self.show_cross_turn_points_var.get()):
@@ -1333,11 +1417,35 @@ class HostComputerApp(tk.Tk):
         # 十字补线专用颜色（青色）
         CROSS_COLOR = (0, 169, 144)
 
+        # 原始视图：仅当十字补线激活时切换显示补线前的原始数据。
+        raw_view = self.show_raw_view_var.get() and self.result.cross_active
+
         has_cross = (self.result.cross_active
                      and self.result.cross_repaired_left
                      and self.result.cross_repaired_right)
 
         for y in range(self.result.height):
+            # 原始视图：十字帧显示补线/归线前的原始边界与中线，缺口行（无真实边界）不显示。
+            if raw_view:
+                left = self.result.left_edge_raw[y]
+                right = self.result.right_edge_raw[y]
+                center = self.result.center_line_raw[y]
+                left_visible = (
+                    not self.result.left_edge_visible
+                    or (y < len(self.result.left_edge_visible) and self.result.left_edge_visible[y])
+                )
+                right_visible = (
+                    not self.result.right_edge_visible
+                    or (y < len(self.result.right_edge_visible) and self.result.right_edge_visible[y])
+                )
+                if left_visible and self.show_left_edge_var.get():
+                    points.append((left, y, (255, 60, 60)))
+                if right_visible and self.show_right_edge_var.get():
+                    points.append((right, y, (40, 140, 255)))
+                if y >= center_start and self.show_center_line_var.get():
+                    points.append((center, y, (30, 255, 80)))
+                continue
+
             left = self.result.left_edge[y]
             right = self.result.right_edge[y]
             center = self.result.center_line[y]
@@ -1374,8 +1482,8 @@ class HostComputerApp(tk.Tk):
                     continue
             elif not self.show_center_line_var.get():
                 continue
-            color = CROSS_COLOR if is_center_repaired else (30, 255, 80)
-            points.append((center, y, color))
+            # 十字补线拟合的中线使用与普通中线相同的绿色，便于对比真实边界。
+            points.append((center, y, (30, 255, 80)))
 
         # 最长白列是左右搜线的起始基准，用虚线避免遮挡边界和中线。
         longest_cols = (

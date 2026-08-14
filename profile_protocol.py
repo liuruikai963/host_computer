@@ -29,6 +29,11 @@ PROFILE_FIELDS: tuple[tuple[str, str, type], ...] = (
     ("curve_kd", "弯道 Kd", float),
     ("curve_alpha", "弯道 Alpha", float),
     ("curve_max_out", "弯道最大输出", float),
+    ("brake_cruise", "大减速巡航速度", int),
+    ("brake_kp", "大减速 Kp", float),
+    ("brake_kd", "大减速 Kd", float),
+    ("brake_alpha", "大减速 Alpha", float),
+    ("brake_max_out", "大减速最大输出", float),
 )
 FIELD_TYPES = {key: value_type for key, _title, value_type in PROFILE_FIELDS}
 SLOT_LABELS = ("stable data", "fast data", "max data", "other data")

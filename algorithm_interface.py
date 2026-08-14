@@ -42,6 +42,9 @@ class LineFitResult:
     cross_repaired_right: list[bool] = field(default_factory=list)
     cross_repaired_center: list[bool] = field(default_factory=list)
     cross_active: bool = False
+    left_edge_raw: list[int] = field(default_factory=list)    # 十字补线/归线前的原始左边界（供"原始视图"）
+    right_edge_raw: list[int] = field(default_factory=list)  # 原始右边界
+    center_line_raw: list[int] = field(default_factory=list) # 原始中线
     road_slope: float | None = None
     slope_fit_rows: int = 0
     longest_white_left_col: int = -1
