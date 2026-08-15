@@ -1,4 +1,4 @@
-"""MCU SD Record v1 binary protocol parser and archive writer."""
+"""MCU SD Record v2 binary protocol parser and archive writer."""
 from __future__ import annotations
 
 import csv
@@ -31,7 +31,8 @@ class RecordHeader:
 class RuntimeData:
     deviation: int; motor_left: int; motor_right: int; road_type: int
     otsu_threshold: int; line_valid: int; cross_active: int; near_avg: int; aim_row: int
-    pd_output: float; gyro_output: float; lock_row: float; gyro_z: float; frame_copy: int
+    pd_output: float; gyro_output: float; lock_row: float; gyro_z: float
+    frame_copy: int; diag_state: int
 
 
 @dataclass(frozen=True)
@@ -50,7 +51,7 @@ def parse_header(data: bytes) -> RecordHeader:
     if not _crc_ok(data): raise ProtocolError("记录头 CRC32 错误")
     values = struct.unpack_from("<HHHHHHIIIHHIIII", data, 4)
     header = RecordHeader(*values)
-    if header.version != 1: raise ProtocolError(f"不支持的协议版本：{header.version}")
+    if header.version != 2: raise ProtocolError(f"不支持的协议版本：{header.version}")
     if header.sector_size != 512 or header.frame_sectors * header.sector_size != FRAME_SIZE: raise ProtocolError("帧扇区配置不匹配")
     if not (1 <= header.width <= 512 and 1 <= header.height <= 256): raise ProtocolError("图像尺寸非法")
     if header.image_bytes != (header.width * header.height + 7) // 8: raise ProtocolError("图像字节数不匹配")
@@ -71,11 +72,12 @@ def parse_frame(data: bytes, header: RecordHeader, expected_index: int) -> Recor
     image = [[255 if data[image_offset + (y * width + x) // 8] & (1 << ((y * width + x) & 7)) else 0 for x in range(width)] for y in range(height)]
     line_offset = image_offset + image_bytes
     left = list(data[line_offset:line_offset + height]); right = list(data[line_offset + height:line_offset + height * 2]); center = list(data[line_offset + height * 2:line_offset + height * 3])
-    values = struct.unpack_from("<hhhBBBBBBffffI", data, runtime_offset)
+    values = struct.unpack_from("<hhhBBBBBBffffIB", data, runtime_offset)
     # values[8] 是 MCU 记录的目标行（早期固件中该字节为保留值）。
     runtime = RuntimeData(
         values[0], values[1], values[2], values[3], values[4], values[5],
-        values[6], values[7], values[8], values[9], values[10], values[11], values[12], values[13],
+        values[6], values[7], values[8], values[9], values[10], values[11],
+        values[12], values[13], values[14],
     )
     if runtime.frame_copy != index: raise ProtocolError(f"第 {expected_index} 帧序号副本错误")
     return RecordFrame(index, timestamp, image, left, right, center, runtime)
@@ -121,7 +123,7 @@ class RecordArchive:
         self.binary: BinaryIO = open(os.path.join(self.path, "record.bin"), "wb")
         self.binary.write(_header_bytes(header))
         self.csv = open(os.path.join(self.path, "runtime.csv"), "w", newline="", encoding="utf-8-sig")
-        self.writer = csv.writer(self.csv); self.writer.writerow(["frame","timestamp_ms","deviation","motor_left","motor_right","road_type","otsu_threshold","line_valid","cross_active","near_avg","aim_row","pd_output","gyro_output","lock_row","gyro_z"])
+        self.writer = csv.writer(self.csv); self.writer.writerow(["frame","timestamp_ms","deviation","motor_left","motor_right","road_type","otsu_threshold","line_valid","cross_active","near_avg","aim_row","pd_output","gyro_output","lock_row","gyro_z","diag_state"])
         self.header = header
 
     def append_raw(self, raw: bytes) -> None:
@@ -131,7 +133,7 @@ class RecordArchive:
     def append_derivative(self, frame: RecordFrame) -> None:
         """Slow BMP/CSV export, intentionally kept off the UART receive path."""
         write_bmp(os.path.join(self.frames_path, f"{frame.index:06d}.bmp"), frame.image)
-        r = frame.runtime; self.writer.writerow([frame.index, frame.timestamp_ms, r.deviation, r.motor_left, r.motor_right, r.road_type, r.otsu_threshold, r.line_valid, r.cross_active, r.near_avg, r.aim_row, r.pd_output, r.gyro_output, r.lock_row, r.gyro_z])
+        r = frame.runtime; self.writer.writerow([frame.index, frame.timestamp_ms, r.deviation, r.motor_left, r.motor_right, r.road_type, r.otsu_threshold, r.line_valid, r.cross_active, r.near_avg, r.aim_row, r.pd_output, r.gyro_output, r.lock_row, r.gyro_z, r.diag_state])
 
     def close(self, status: str, received: int, crc_errors: int = 0, missing_frames: list[int] | None = None) -> None:
         self.binary.close(); self.csv.close()

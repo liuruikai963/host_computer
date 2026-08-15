@@ -105,6 +105,8 @@ class HostComputerApp(tk.Tk):
         self.prestart_frames_var = tk.IntVar(value=30)  # 模拟单片机发车等待期帧数，期间直道帧不累计
         self.consecutive_straight_frames = 0                    # 连续直道帧计数（跨帧状态）
         self.frame_straight_count: dict[int, int] = {}          # 每帧处理完后的计数缓存：key=下一帧索引
+        self.frame_road_brake: dict[int, str] = {}              # 进入每帧前的减速区保持类型缓存：key=帧索引，'大减速'/'小减速'/'出弯道加速'/None
+        self.frame_road_base: dict[int, str] = {}               # 进入每帧前的道路基础类型缓存：key=帧索引，'直道'/'减速区'/'弯道'
         self.valid_var = tk.StringVar(value="待识别")
         # MCU 运动控制参数（从 config.c 同步）
         self.mcu_cruise_speed = 13
@@ -478,18 +480,38 @@ class HostComputerApp(tk.Tk):
         if self.current_index in self.frame_straight_count:
             self.consecutive_straight_frames = self.frame_straight_count[self.current_index]
         prev_straight_count = self.consecutive_straight_frames
+        # 减速区保持：本帧处于减速区时，类型由"进入减速区时的前驱状态"决定并全程保持：
+        #   进入前是弯道      → 出弯道加速（用直道速度加速出弯，不触发减速）
+        #   进入前是长直道    → 大减速（保持到离开减速区）
+        #   进入前是短直道    → 小减速（保持到离开减速区）
+        #   上一帧已在减速区  → 保持进入时定的类型
+        prev_brake_type = self.frame_road_brake.get(self.current_index)
+        prev_base = self.frame_road_base.get(self.current_index)
         long_threshold = self.long_straight_threshold_var.get()
         # 模拟单片机发车等待期：前 N 帧直道不累计（与 MCU g_prestart_ticks 冻结逻辑一致）
         prestart = self.current_index < self.prestart_frames_var.get()
 
+        brake_keep = None
         if base == "弯道":
             road_type, bg, fg = "弯道", "#f8e4e8", "#a13a4b"
             self.consecutive_straight_frames = 0
         elif base == "减速区":
-            if long_threshold > 0 and prev_straight_count >= long_threshold:
+            if prev_brake_type == "大减速":
                 road_type, bg, fg = "大减速", "#f9dcae", "#8a5a0d"
+            elif prev_brake_type == "小减速":
+                road_type, bg, fg = "小减速", "#fff1d6", "#95611b"
+            elif prev_brake_type == "出弯道加速":
+                road_type, bg, fg = "出弯道加速", "#e5f3eb", "#287248"
+            elif prev_base == "弯道":
+                # 上一帧是弯道：当前是出弯过渡，用直道速度，不触发减速。
+                road_type, bg, fg = "出弯道加速", "#e5f3eb", "#287248"
+                brake_keep = "出弯道加速"
+            elif long_threshold > 0 and prev_straight_count >= long_threshold:
+                road_type, bg, fg = "大减速", "#f9dcae", "#8a5a0d"
+                brake_keep = "大减速"
             else:
                 road_type, bg, fg = "小减速", "#fff1d6", "#95611b"
+                brake_keep = "小减速"
             self.consecutive_straight_frames = 0
         else:
             if not prestart:
@@ -500,8 +522,27 @@ class HostComputerApp(tk.Tk):
                 road_type, bg, fg = "短直道", "#e5f3eb", "#287248"
         # 缓存处理完本帧后的计数，作为下一帧（current_index+1）进入时的状态。
         self.frame_straight_count[self.current_index + 1] = self.consecutive_straight_frames
+        self.frame_road_brake[self.current_index + 1] = brake_keep
+        self.frame_road_base[self.current_index + 1] = base
         if self.result.cross_active:
             road_type += " · 十字补线"
+        diag = getattr(self.result, "diag_cross", "")
+        invalid = getattr(self.result, "diag_cross_invalid", "")
+        zone = {"near": "近半场", "far": "远半场"}.get(
+            getattr(self.result, "diag_cross_zone", ""), "")
+        diag_suffix = f"·{zone}" if zone else ""
+        if diag == "left":
+            if invalid:
+                road_type, bg, fg = (
+                    f"左斜入无效({invalid})·回退普通十字", "#f9ead9", "#a15a16")
+            else:
+                road_type, bg, fg = f"左斜入十字{diag_suffix}", "#fbe4ef", "#b23a6f"
+        elif diag == "right":
+            if invalid:
+                road_type, bg, fg = (
+                    f"右斜入无效({invalid})·回退普通十字", "#f9ead9", "#a15a16")
+            else:
+                road_type, bg, fg = f"右斜入十字{diag_suffix}", "#e6e0f8", "#5a3aa1"
         self.road_type_var.set(road_type)
         self.road_type_value.configure(bg=bg, fg=fg)
 
@@ -520,6 +561,22 @@ class HostComputerApp(tk.Tk):
         self.aux_intersection_var.set(
             f"辅助线交点：左 {left_text}  右 {right_text}  · {summary}"
         )
+        diag = getattr(self.result, "diag_cross", "") if self.result is not None else ""
+        if diag:
+            label = "左斜入" if diag == "left" else "右斜入"
+            zone = {"near": "近半场", "far": "远半场"}.get(
+                getattr(self.result, "diag_cross_zone", ""), "")
+            if zone:
+                label += f"·{zone}"
+            corner_row = getattr(self.result, "diag_corner_row", -1)
+            if corner_row > 0:
+                label += f" 拐点第{corner_row}行"
+            invalid = getattr(self.result, "diag_cross_invalid", "")
+            if invalid:
+                label += f" 无效({invalid})"
+            self.aux_intersection_var.set(
+                f"{self.aux_intersection_var.get()}  · {label}"
+            )
 
     def _switch_algorithm(self) -> None:
         """MyCar is the only retained algorithm; reset it for the current frame."""
@@ -537,6 +594,8 @@ class HostComputerApp(tk.Tk):
         """切换数据集/算法或大跨度跳帧时，清零连续直道计数与逐帧缓存。"""
         self.consecutive_straight_frames = 0
         self.frame_straight_count.clear()
+        self.frame_road_brake.clear()
+        self.frame_road_base.clear()
 
     def _choose_dataset(self) -> None:
         folder = filedialog.askdirectory(initialdir=self.dataset_root, title="选择 PVC 数据集文件夹")
@@ -1070,34 +1129,50 @@ class HostComputerApp(tk.Tk):
     def _draw_cross_turn_points(
         self, image_x: int, image_y: int, width: int, height: int, scale: int
     ) -> None:
-        """用实心圆和准星显示差分法找到的拐点。"""
+        """用圆/方块和准星显示拐点；斜入二次扫线找的新拐点用粉色方块区分。"""
         if self.result is None:
             return
         radius = max(8, scale * 3)
-        for column, row, label, _src in self.result.cross_turn_points:
+        for column, row, label, src in self.result.cross_turn_points:
             if not (0 <= column < width and 0 <= row < height):
                 continue
             column, row = self._display_point(column, row, width, height)
             x = image_x + column * scale + scale // 2
             y = image_y + row * scale + scale // 2
-            color = "#ff7a00" if label.startswith("左") else "#d92cff"
+            is_diag = src == "diag"
+            is_left = "左" in label
+            if is_diag:
+                color = "#ff69b4"   # 粉色：斜入二次扫线找的新拐点
+            else:
+                color = "#ff7a00" if is_left else "#d92cff"
 
-            # 黑色外圈
-            self.canvas.create_oval(
-                x - radius, y - radius, x + radius, y + radius,
-                outline="#101820", width=6,
-            )
-            self.canvas.create_oval(
-                x - radius, y - radius, x + radius, y + radius,
-                fill=color, outline=color, width=3,
-            )
+            if is_diag:
+                # 斜入新拐点：粉色方块
+                self.canvas.create_rectangle(
+                    x - radius, y - radius, x + radius, y + radius,
+                    outline="#101820", width=6,
+                )
+                self.canvas.create_rectangle(
+                    x - radius, y - radius, x + radius, y + radius,
+                    fill=color, outline=color, width=3,
+                )
+            else:
+                # 普通拐点：圆
+                self.canvas.create_oval(
+                    x - radius, y - radius, x + radius, y + radius,
+                    outline="#101820", width=6,
+                )
+                self.canvas.create_oval(
+                    x - radius, y - radius, x + radius, y + radius,
+                    fill=color, outline=color, width=3,
+                )
             # 准星
             self.canvas.create_line(x - radius - 4, y, x + radius + 4, y, fill=color, width=3)
             self.canvas.create_line(x, y - radius - 4, x, y + radius + 4, fill=color, width=3)
 
-            text = label + " (d)"
-            text_x = x + radius + 6 if label.startswith("左") else x - radius - 6
-            anchor = "w" if label.startswith("左") else "e"
+            text = label if is_diag else label + " (d)"
+            text_x = x + radius + 6 if is_left else x - radius - 6
+            anchor = "w" if is_left else "e"
             self.canvas.create_text(
                 text_x + 1, y + 1, text=text, fill="#101820", anchor=anchor,
                 font=("Microsoft YaHei UI", 10, "bold"),
@@ -1132,6 +1207,8 @@ class HostComputerApp(tk.Tk):
         if (self.result is not None and self.result.cross_turn_points
                 and self.show_cross_turn_points_var.get()):
             entries.append(("拐点(diff 差分法)", "#ff7a00"))
+            if any(src == "diag" for _c, _r, _l, src in self.result.cross_turn_points):
+                entries.append(("斜入新拐点", "#ff69b4"))
         # 原始算法才有"控制分界"概念
         if self.algo_index == 0:
             entries.append(("控制分界", "#f2b72f"))

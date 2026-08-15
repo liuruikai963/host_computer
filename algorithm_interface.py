@@ -50,6 +50,10 @@ class LineFitResult:
     longest_white_left_col: int = -1
     longest_white_right_col: int = -1
     cross_turn_points: list[tuple[int, int, str]] = field(default_factory=list)
+    diag_cross: str = ""  # 斜入十字判型："left"=左斜入 / "right"=右斜入 / ""=无
+    diag_corner_row: int = -1  # 斜入二次扫线找到的新上拐点行号；-1=未判定/未找到
+    diag_cross_zone: str = ""  # 斜入判型触发半场："near"=近半场 / "far"=远半场 / ""=无
+    diag_cross_invalid: str = ""  # 斜入无效原因（如"列差58>40"）；""=有效
 
 
 class LineAlgorithm(Protocol):

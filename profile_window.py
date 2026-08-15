@@ -192,18 +192,35 @@ class ProfileWindow(tk.Toplevel):
 
     def _receive_worker(self, port: str) -> None:
         serial_port = None
+        received = 0
         try:
             import serial
-            serial_port = serial.Serial(port, 460800, timeout=0.3)
+            try:
+                serial_port = serial.Serial(port, 460800, timeout=0.3)
+            except serial.SerialException as exc:
+                self._ui(lambda msg=str(exc): self.status_var.set(
+                    f"串口打开失败：{msg}\n请确认：① 该 COM 未被“SD 记录回放/串口助手”占用；"
+                    f"② MCU 已上电且接线正常"))
+                return
             serial_port.reset_input_buffer()
             parser = ProfileStreamParser()
-            self._ui(lambda: self.status_var.set(f"{port} 已打开 @ 460800，等待 MCU 槽位 Send..."))
+            self._ui(lambda: self.status_var.set(
+                f"{port} 已打开 @ 460800，等待 MCU 槽位 Send..."
+                f"（顺序：先点“开始监听”，再在 MCU 菜单按 Send）"))
             while not self.stop_event.is_set():
                 data = serial_port.read(256)
                 if not data:
                     continue
-                for packet in parser.feed(data):
-                    self._ui(lambda packet=packet: self._apply_packet(packet))
+                received += len(data)
+                packets = parser.feed(data)
+                if packets:
+                    for packet in packets:
+                        self._ui(lambda packet=packet: self._apply_packet(packet))
+                else:
+                    self._ui(lambda received=received: self.status_var.set(
+                        f"{port} @460800：已收到 {received} 字节，但未识别到 PROFILE 包——"
+                        f"检查波特率是否为 460800、TX/RX 是否交叉、"
+                        f"以及是否先点“开始监听”再按 MCU 的 Send"))
         except Exception as exc:
             message = str(exc)
             self._ui(lambda: self.status_var.set(f"监听失败：{message}"))

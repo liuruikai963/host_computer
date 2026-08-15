@@ -27,6 +27,19 @@ class MyCarLineFitAlgorithm:
     upper_cross_fit_points = 8
     upper_cross_stop_valid_rows = 10
     upper_cross_pair_row_diff = 30
+    # 斜入十字判型（移植 MCU 逐行投票逻辑）
+    diag_cross_scan_end = 60        # 扫描行数上限：i ∈ [1, 60)
+    diag_cross_split = 30           # 近/远半场分界：i<30 近场投票，i>=30 远场一击
+    diag_cross_vote_threshold = 8   # 与MCU一致：cnt > 8 触发（等价9行阈值）
+    diag_cross_bias = 34            # 越线比较偏置：左斜入右线 +bias、右斜入左线 -bias
+    # 斜入十字二次扫线找拐点（移植 MCU 找突变点逻辑）
+    diag_cross_corner_start_row = 5  # 从第5行开始扫，跳过近端丢线段
+    diag_cross_corner_scan_end = 65  # 扫描到第64行
+    diag_cross_corner_jump = 15      # 突变阈值：边线列号跳变超过15列
+    diag_cross_corner_col_diff_max = 45  # 斜入有效性：新上拐点与下拐点列差上限
+    diag_cross_valid_rows_win = 20   # 斜入有效性：按斜入侧统计的底部行窗口
+    diag_cross_valid_rows_min = 15   # 斜入有效性：窗口内有效行数需 > 此值（即≥16）
+    diag_cross_sharp_rows = 2        # 斜入有效性：尖点上下各需单调的行数
 
     def __init__(self) -> None:
         self.reset()
@@ -93,19 +106,19 @@ class MyCarLineFitAlgorithm:
             col_white_count[col] = cnt
 
         # 第二步：左最长白列（小车左=数组大列号侧）：右→左扫描，取右侧最长白列。
-        # 排除最左25列(0~24)与最右25列(162~187)，最长白列只能落在 [25, 162]。
+        # 排除最左31列(0~30)与最右31列(157~187)，最长白列只能落在 [31, 156]。
         left_max_count = 0
         left_max_col = mid
-        for col in range(w - 26, 24, -1):
+        for col in range(w - 32, 30, -1):
             if col_white_count[col] > left_max_count:
                 left_max_count = col_white_count[col]
                 left_max_col = col
 
         # 右最长白列（小车右=数组小列号侧）：左→右扫描，取左侧最长白列。
-        # 排除最左25列(0~24)与最右25列(162~187)，最长白列只能落在 [25, 162]。
+        # 排除最左31列(0~30)与最右31列(157~187)，最长白列只能落在 [31, 156]。
         right_max_count = 0
         right_max_col = mid
-        for col in range(25, w - 25):
+        for col in range(31, w - 31):
             if col_white_count[col] > right_max_count:
                 right_max_count = col_white_count[col]
                 right_max_col = col
@@ -454,20 +467,20 @@ class MyCarLineFitAlgorithm:
         point_count = cls.upper_cross_fit_points
 
         left_has_pair = (
-            corner_sources[0] == "diff"
+            corner_sources[0] in ("diff", "diag")
             and left_down >= 2
             and left_up <= h - 3
             and left_down < left_up
         )
         right_has_pair = (
-            corner_sources[2] == "diff"
+            corner_sources[2] in ("diff", "diag")
             and right_down >= 2
             and right_up <= h - 3
             and right_down < right_up
         )
 
-        left_usable = (corner_sources[1] == "diff" and left_up >= 0)
-        right_usable = (corner_sources[3] == "diff" and right_up >= 0)
+        left_usable = (corner_sources[1] in ("diff", "diag") and left_up >= 0)
+        right_usable = (corner_sources[3] in ("diff", "diag") and right_up >= 0)
 
         left_fit: tuple[float, float] | None = None
         right_fit: tuple[float, float] | None = None
@@ -647,7 +660,21 @@ class MyCarLineFitAlgorithm:
                     left, right, center, left_valid, right_valid,
                     corners, corner_sources, h, w)
 
-            # 单上拐点补线已删除：四拐点 > 双上拐点，单侧上拐点不补线。
+            # 只有同一侧的一对上下拐点（如 右上+右下 / 左上+左下）也补线。
+            single_side_trigger = (
+                (corner_sources[0] == "diff" and corner_sources[1] == "diff"
+                 and left_down >= 2 and left_up <= h - 3
+                 and left_down < left_up)
+                or (corner_sources[2] == "diff" and corner_sources[3] == "diff"
+                    and right_down >= 2 and right_up <= h - 3
+                    and right_down < right_up)
+            )
+            if single_side_trigger:
+                return cls._repair_cross_hybrid(
+                    left, right, center, left_valid, right_valid,
+                    corners, corner_sources, h, w)
+
+            # 单上拐点（没有配对下拐点）仍不补线。
             return False, repaired_left, repaired_right, repaired_center
 
         left_done = left_down >= 2 and left_up <= h - 3 and left_down < left_up
@@ -686,6 +713,215 @@ class MyCarLineFitAlgorithm:
         active = left_done or right_done
         return active, repaired_left, repaired_right, repaired_center
 
+    @classmethod
+    def _detect_diagonal_cross(
+        cls,
+        left: list[int],
+        right: list[int],
+        center: list[int],
+        left_ok: list[int],
+        right_ok: list[int],
+        h: int,
+        w: int,
+    ) -> tuple[str, str]:
+        """斜入十字判型：移植 MCU 逐行投票逻辑。
+
+        小车视角（row0=近车）：
+          right = 小车右边界（小列号侧，丢线 right=0 / right_ok=0）
+          left  = 小车左边界（大列号侧，丢线 left=w-1 / left_ok=0）
+        核心特征：上方某侧边界越过近端中线——
+          底部右线丢、左线在，且上方"右线"列号大于近端中线 => 左斜入十字
+          底部左线丢、右线在，且上方"左线"列号小于近端中线 => 右斜入十字
+        近半场（i < split）逐行投票：普通命中 +1；强特征（底部对侧线真实存在）
+        直接置 9 再 +1；远半场（i >= split）命中一次即 break 定型。
+        越线比较偏置（默认34）：左斜入右线 +bias、右斜入左线 -bias。
+        返回 (方向, 触发半场)：方向 "left"/"right"/""；半场 "near"/"far"/""。
+        """
+        scan_end = min(cls.diag_cross_scan_end, h)
+        split = min(cls.diag_cross_split, scan_end)
+        threshold = cls.diag_cross_vote_threshold
+        bias = cls.diag_cross_bias
+
+        def left_found(row: int) -> bool:
+            # 等价 MCU L_black[row] < 184（本仓库宽188，184 ↔ w-2=186）
+            return bool(left_ok[row]) and left[row] < w - 2
+
+        def left_lost(row: int) -> bool:
+            # 等价 MCU L_black[row] == 185
+            return not left_ok[row]
+
+        def right_found(row: int) -> bool:
+            # 等价 MCU R_black[row] > 1
+            return bool(right_ok[row]) and right[row] > 1
+
+        def right_lost(row: int) -> bool:
+            # 等价 MCU R_black[row] == 0
+            return not right_ok[row]
+
+        cnt_left = 0
+        cnt_right = 0
+        zone = ""
+
+        for i in range(1, scan_end):
+            if i < split:
+                # ── 近半场：逐行投票 ──
+                # 左斜入：本行右线丢、左线有效，上方右线越过近端中线(>LCenter[0/1])；
+                #         或底部右线丢且本行/上一行右线越过近端中线(>LCenter[15/17])。
+                left_hit = (
+                    (right_lost(i) and left_found(i)
+                     and right_lost(4) and right_lost(5) and right_lost(6)
+                     and i + 2 < h
+                     and right[i + 1] + bias > center[0]
+                     and right[i + 2] + bias > center[1])
+                    or (right_lost(4) and right_lost(5) and right_lost(6)
+                        and right[i] + bias > center[15]
+                        and right[i] + bias > center[17]
+                        and right[i - 1] + bias > center[17])
+                )
+                if left_hit:
+                    # 强特征：底部左线真实存在 → 直接置 9（等价 MCU cntl=9）
+                    if (right_lost(4) and right_lost(5) and right_lost(6)
+                            and right[i] + bias > center[15]
+                            and right[i] + bias > center[17]
+                            and right[i - 1] + bias > center[17]
+                            and left_found(4) and left_found(5) and left_found(6)):
+                        cnt_left = 9
+                    cnt_left += 1
+                else:
+                    # 右斜入（MCU 原版右分支第二条件疑为笔误，按镜像修正）：
+                    # 本行左线丢、右线有效，上方左线越过近端中线(<LCenter[0/1])；
+                    # 或底部左线丢且本行/上一行左线越过近端中线(<LCenter[15/17])。
+                    right_hit = (
+                        (left_lost(i) and right_found(i)
+                         and left_lost(4) and left_lost(5) and left_lost(6)
+                         and i + 2 < h
+                         and left[i + 1] - bias < center[0]
+                         and left[i + 2] - bias < center[1])
+                        or (left_lost(4) and left_lost(5) and left_lost(6)
+                            and left[i] - bias < center[15]
+                            and left[i] - bias < center[17]
+                            and left[i - 1] - bias < center[17])
+                    )
+                    if right_hit:
+                        if (left_lost(4) and left_lost(5) and left_lost(6)
+                                and left[i] - bias < center[15]
+                                and left[i] - bias < center[17]
+                                and left[i - 1] - bias < center[17]
+                                and right_found(4) and right_found(5) and right_found(6)):
+                            cnt_right = 9
+                        cnt_right += 1
+            else:
+                # ── 远半场：命中一次即定型 ──
+                if (right_lost(4) and right_lost(5) and right_lost(6)
+                        and right[i] + bias > center[15]
+                        and right[i] + bias > center[17]
+                        and right[i - 1] + bias > center[17]
+                        and left_found(4) and left_found(5) and left_found(6)):
+                    cnt_left = 9
+                    zone = "far"
+                    break
+                if (left_lost(4) and left_lost(5) and left_lost(6)
+                        and left[i] - bias < center[15]
+                        and left[i] - bias < center[17]
+                        and left[i - 1] - bias < center[17]
+                        and right_found(4) and right_found(5) and right_found(6)):
+                    cnt_right = 9
+                    zone = "far"
+                    break
+
+        if cnt_left > threshold and cnt_right < threshold:
+            return "left", zone
+        if cnt_right > threshold and cnt_left < threshold:
+            return "right", zone
+        return "", zone
+
+    @classmethod
+    def _find_diagonal_corner(
+        cls,
+        left: list[int],
+        right: list[int],
+        center: list[int],
+        left_ok: list[int],
+        right_ok: list[int],
+        h: int,
+        diag_cross: str,
+    ) -> int:
+        """二次扫线找斜入十字的新上拐点（移植 MCU 找突变点逻辑）。
+
+        左斜入：扫描右边界突变点（右线列号突然增大 > jump）——
+                错位的"右线"其实是左线，值还给左边界，右边界恢复为突变前值，
+                guai = 新左上拐点行。
+        右斜入：扫描左边界突变点（左线列号突然减小 < -jump）——
+                错位的"左线"其实是右线，值还给右边界，左边界恢复为突变前值，
+                guai = 新右上拐点行。
+        就地修改 left/right/center 与 ok 标志，返回 guai（未找到返回 0）。
+        """
+        start_row = min(cls.diag_cross_corner_start_row, h)
+        scan_end = min(cls.diag_cross_corner_scan_end, h)
+        jump = cls.diag_cross_corner_jump
+        guai = 0
+        t = 0
+
+        if diag_cross == "left":
+            for i in range(start_row, scan_end):
+                if (right[i] - right[i - 1] > jump
+                        and right[i] - right[i - 2] > jump):
+                    # 错位的"右线"其实是左线。
+                    left[i] = right[i]
+                    right[i] = right[i - 1]
+                    left_ok[i] = 1
+                    right_ok[i] = 1
+                    if t == 0:
+                        guai = i
+                    t += 1
+                    center[i] = (left[i] + right[i]) // 2
+        elif diag_cross == "right":
+            for i in range(start_row, scan_end):
+                if (left[i] - left[i - 1] < -jump
+                        and left[i] - left[i - 2] < -jump):
+                    # 错位的"左线"其实是右线。
+                    right[i] = left[i]
+                    left[i] = left[i - 1]
+                    left_ok[i] = 1
+                    right_ok[i] = 1
+                    if t == 0:
+                        guai = i
+                    t += 1
+                    center[i] = (left[i] + right[i]) // 2
+
+        return guai
+
+    @staticmethod
+    def _find_sharp_corner(
+        edge: list[int],
+        valid: list[int],
+        end_row: int,
+        mode: str,
+    ) -> int:
+        """在 [1, end_row) 内找边界尖点（局部极值，方向突变点）。
+
+        mode="max"：列号先升后降 → 右边界尖点（右斜入的右下拐点）。
+        mode="min"：列号先降后升 → 左边界尖点（左斜入的左下拐点）。
+        允许平顶/平底（相等），但至少一侧要求严格变化（排除纯平段）；
+        三个点都要求有效（避免丢线兜底值误判）；取行号最大（最靠近新上拐点）的一个。
+        找不到返回 -1。
+        """
+        best = -1
+        for i in range(1, end_row - 1):
+            if not (valid[i - 1] and valid[i] and valid[i + 1]):
+                continue
+            if mode == "max":
+                # 局部极大：允许平顶（相等），但至少一侧严格上升/下降。
+                if (edge[i - 1] <= edge[i] and edge[i] >= edge[i + 1]
+                        and (edge[i - 1] < edge[i] or edge[i] > edge[i + 1])):
+                    best = i
+            elif mode == "min":
+                # 局部极小：允许平底（相等），但至少一侧严格下降/上升。
+                if (edge[i - 1] >= edge[i] and edge[i] <= edge[i + 1]
+                        and (edge[i - 1] > edge[i] or edge[i] < edge[i + 1])):
+                    best = i
+        return best
+
     # ─── 主处理入口 ───────────────────────────────────────────
     def process(self, gray: GrayImage, params: AlgorithmParams) -> LineFitResult:
         display_h = len(gray)
@@ -708,10 +944,148 @@ class MyCarLineFitAlgorithm:
          left_max_count, right_max_count) = \
             self._scan_edges(mcu_gray, h, w, threshold)
 
+        # 保存搜线后的原始边界与中线（斜入交换/十字补线前），供UI"原始视图"显示对比。
+        raw_left = list(mcu_left)
+        raw_right = list(mcu_right)
+        raw_center = list(mcu_center)
+        raw_left_ok = list(mcu_left_ok)
+        raw_right_ok = list(mcu_right_ok)
+
+        # 3.5 斜入十字判型。
+        diag_cross, diag_cross_zone = self._detect_diagonal_cross(
+            mcu_left, mcu_right, mcu_center,
+            mcu_left_ok, mcu_right_ok, h, w)
+
         # 4. 十字检测和补线。
         # 此处所有数组均为小车视角：row0=近车，left=小车左(数组大列号侧)、right=小车右(数组小列号侧)。
+        # 斜入十字：先二次扫线找新上拐点 guai，再和原始十字拐点共用——
+        # 受影响一侧的上拐点换成 guai，下拐点用边界尖点（方向突变点），
+        # 其余拐点原样保留，一起显示、一起参与补线。
+        # 先走通用差分配对（在斜入交换之前），保留原始十字拐点（含对侧左上/左下）。
         corner_groups = self._find_cross_turn_points(
             mcu_left, mcu_right, mcu_left_ok, mcu_right_ok, h, w)
+
+        diag_corner_row = -1
+        diag_cross_invalid = ""
+        if diag_cross in ("left", "right"):
+            diag_corner_row = self._find_diagonal_corner(
+                mcu_left, mcu_right, mcu_center,
+                mcu_left_ok, mcu_right_ok, h, diag_cross)
+
+        # 斜十字有效性：斜入侧底部有效行数达标、同时找到新上拐点 guai 和下拐点（边界尖点）、
+        # 尖点两侧变化量达标、两者列差 ≤ 上限；否则无效，回退普通十字。
+        if diag_cross in ("left", "right"):
+            # 有效行：右斜入只看右边界、左斜入只看左边界，统计底部 win 行真实有效行数。
+            side_ok = raw_right_ok if diag_cross == "right" else raw_left_ok
+            win = min(self.diag_cross_valid_rows_win, h)
+            side_valid_rows = sum(1 for row in range(win) if side_ok[row])
+            if side_valid_rows <= self.diag_cross_valid_rows_min:
+                diag_cross_invalid = (
+                    f"有效行不足({side_valid_rows}/{win}≤{self.diag_cross_valid_rows_min})")
+            elif diag_corner_row <= 0:
+                diag_cross_invalid = "未找到新上拐点"
+            else:
+                guai = diag_corner_row
+                if diag_cross == "right":
+                    down = self._find_sharp_corner(
+                        mcu_right, mcu_right_ok, guai, "max")
+                else:
+                    down = self._find_sharp_corner(
+                        mcu_left, mcu_left_ok, guai, "min")
+                if down < 0:
+                    diag_cross_invalid = "未找到下拐点"
+                else:
+                    # 尖度：右斜入看右边界、左斜入看左边界。
+                    # 尖点上方 rows 行单调、下方 rows 行也单调（允许相等）：
+                    # 右斜入为递减尖峰，左斜入为递增谷底。
+                    edge = mcu_right if diag_cross == "right" else mcu_left
+                    rows = self.diag_cross_sharp_rows
+                    seq_above = [edge[down + 1 + k] for k in range(rows)]
+                    seq_below = [edge[down - 1 - k] for k in range(rows)]
+
+                    def monotonic(seq: list[int], decreasing: bool) -> bool:
+                        return all(
+                            (seq[k] >= seq[k + 1]) if decreasing
+                            else (seq[k] <= seq[k + 1])
+                            for k in range(len(seq) - 1)
+                        )
+
+                    decreasing = diag_cross == "right"
+                    above_ok = down + rows < h and monotonic(seq_above, decreasing)
+                    below_ok = down - rows >= 0 and monotonic(seq_below, decreasing)
+                    if not (above_ok and below_ok):
+                        diag_cross_invalid = (
+                            f"尖度不足(上下各需{rows}行单调)")
+                    else:
+                        col_up = (
+                            mcu_right[guai] if diag_cross == "right"
+                            else mcu_left[guai])
+                        col_down = (
+                            mcu_right[down] if diag_cross == "right"
+                            else mcu_left[down])
+                        diff = abs(col_up - col_down)
+                        if diff > self.diag_cross_corner_col_diff_max:
+                            diag_cross_invalid = (
+                                f"列差{diff}>{self.diag_cross_corner_col_diff_max}")
+
+        if diag_cross_invalid:
+            # 回退普通十字：恢复交换前的边界/中线/ok，不再使用斜入拐点。
+            mcu_left = list(raw_left)
+            mcu_right = list(raw_right)
+            mcu_center = list(raw_center)
+            mcu_left_ok = list(raw_left_ok)
+            mcu_right_ok = list(raw_right_ok)
+            diag_corner_row = -1
+
+        if diag_corner_row > 0:
+            guai = diag_corner_row
+            merged = []
+            if diag_cross == "right":
+                # 右下拐点：在 [0, guai) 内找右边界尖点（列号先升后降的局部极大）。
+                right_down = self._find_sharp_corner(
+                    mcu_right, mcu_right_ok, guai, "max")
+                right_done = False
+                for g in corner_groups:
+                    if g[2] >= 0 or g[3] >= 0:
+                        # 该组含右侧拐点：右上换成 guai、右下用尖点；
+                        # 对侧（左）拐点仅保留显示，不参与补线。
+                        merged.append((
+                            g[0], g[1], right_down, guai,
+                            "none", "none",
+                            "diag" if right_down >= 0 else "none", "diag",
+                        ))
+                        right_done = True
+                    else:
+                        merged.append(g)
+                if not right_done:
+                    merged.append((
+                        -1, -1, right_down, guai,
+                        "none", "none",
+                        "diag" if right_down >= 0 else "none", "diag",
+                    ))
+            else:
+                # 左斜入：镜像，左下用左边界尖点（列号先降后升的局部极小）。
+                left_down = self._find_sharp_corner(
+                    mcu_left, mcu_left_ok, guai, "min")
+                left_done = False
+                for g in corner_groups:
+                    if g[0] >= 0 or g[1] >= 0:
+                        # 对侧（右）拐点仅保留显示，不参与补线。
+                        merged.append((
+                            left_down, guai, g[2], g[3],
+                            "diag" if left_down >= 0 else "none", "diag",
+                            "none", "none",
+                        ))
+                        left_done = True
+                    else:
+                        merged.append(g)
+                if not left_done:
+                    merged.append((
+                        left_down, guai, -1, -1,
+                        "diag" if left_down >= 0 else "none", "diag",
+                        "none", "none",
+                    ))
+            corner_groups = merged
 
         # 拐点的横坐标取补线前的真实边界，避免拟合后圆圈位置被覆盖。
         turn_points: list[tuple[int, int, str, str]] = []
@@ -720,10 +1094,10 @@ class MyCarLineFitAlgorithm:
             ld, lu, rd, ru, ld_src, lu_src, rd_src, ru_src = group
             suffix = "" if len(corner_groups) == 1 else str(group_index)
             corner_specs = (
-                (ld, mcu_left, "左下" + suffix, ld_src),
-                (lu, mcu_left, "左上" + suffix, lu_src),
-                (rd, mcu_right, "右下" + suffix, rd_src),
-                (ru, mcu_right, "右上" + suffix, ru_src),
+                (ld, mcu_left, ("新左下" if ld_src == "diag" else "左下") + suffix, ld_src),
+                (lu, mcu_left, ("新左上" if lu_src == "diag" else "左上") + suffix, lu_src),
+                (rd, mcu_right, ("新右下" if rd_src == "diag" else "右下") + suffix, rd_src),
+                (ru, mcu_right, ("新右上" if ru_src == "diag" else "右上") + suffix, ru_src),
             )
             for mcu_row, edge, label, src in corner_specs:
                 if 0 <= mcu_row < h:
@@ -738,14 +1112,16 @@ class MyCarLineFitAlgorithm:
         repaired_left_mcu = [False] * h
         repaired_right_mcu = [False] * h
         repaired_center_mcu = [False] * h
-        # 保存补线/归线前的原始边界与中线，供UI"原始视图"显示对比。
-        raw_left = list(mcu_left)
-        raw_right = list(mcu_right)
-        raw_center = list(mcu_center)
         for group in corner_groups:
-            group_active, group_left, group_right, group_center = self._repair_cross(
-                mcu_left, mcu_right, mcu_center,
-                mcu_left_ok, mcu_right_ok, group[:4], group[4:], h, w)
+            if "diag" in group[4:]:
+                # 含斜入新拐点的组走混合补线：新上拐点+原始下拐点一起拟合。
+                group_active, group_left, group_right, group_center = self._repair_cross_hybrid(
+                    mcu_left, mcu_right, mcu_center,
+                    mcu_left_ok, mcu_right_ok, group[:4], group[4:], h, w)
+            else:
+                group_active, group_left, group_right, group_center = self._repair_cross(
+                    mcu_left, mcu_right, mcu_center,
+                    mcu_left_ok, mcu_right_ok, group[:4], group[4:], h, w)
             cross_active = cross_active or group_active
             for row in range(h):
                 repaired_left_mcu[row] |= group_left[row]
@@ -847,4 +1223,8 @@ class MyCarLineFitAlgorithm:
             longest_white_left_col=left_max_col,
             longest_white_right_col=right_max_col,
             cross_turn_points=turn_points,
+            diag_cross=diag_cross,
+            diag_corner_row=diag_corner_row,
+            diag_cross_zone=diag_cross_zone,
+            diag_cross_invalid=diag_cross_invalid,
         )
