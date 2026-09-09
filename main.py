@@ -65,6 +65,11 @@ class HostComputerApp(tk.Tk):
     def _build_vars(self) -> None:
         self.group_var = tk.StringVar()
         self.status_var = tk.StringVar(value="就绪")
+        self.cache_state_var = tk.StringVar(value="识别缓存：未生成")   # 未更新/更新中/已更新
+        self.frame_cache: dict[int, dict] = {}      # 帧索引 -> 该帧完整 LineFitResult 字典
+        self.cache_path: str = ""                    # 当前数据集的缓存文件路径
+        self.cache_generating = False
+        self._regen_job: str | None = None           # 参数变更后的防抖重建任务
         self.adapt_mode_var = tk.StringVar(value="stretch")
         self.white_is_road_var = tk.BooleanVar(value=True)
         self.show_track_var = tk.BooleanVar(value=True)
@@ -78,17 +83,28 @@ class HostComputerApp(tk.Tk):
         self.show_cross_repair_var = tk.BooleanVar(value=True)
         self.show_road_target_var = tk.BooleanVar(value=False)
         self.show_cross_turn_points_var = tk.BooleanVar(value=False)
-        self.show_regression_aux_left_var = tk.BooleanVar(value=True)
-        self.show_regression_aux_right_var = tk.BooleanVar(value=True)
+        self.show_regression_aux_left_var = tk.BooleanVar(value=False)
+        self.show_regression_aux_right_var = tk.BooleanVar(value=False)
         self.show_aim_row_var = tk.BooleanVar(value=True)   # 偏差行黄色横线显示开关
         self.show_guide_col_var = tk.BooleanVar(value=False) # 参考列黄色竖线显示开关
         self.show_raw_view_var = tk.BooleanVar(value=False)  # 原始视图：十字帧显示补线前边界/中线
+        self.show_center_fit_var = tk.BooleanVar(value=False)  # 中线三次多项式拟合曲线
+        self.show_s_curve_points_var = tk.BooleanVar(value=False)  # S弯道点标注
+        self.show_roundabout_points_var = tk.BooleanVar(value=False)  # 环岛拐点标注
 
         self.width_var = tk.IntVar(value=188)
         self.height_var = tk.IntVar(value=70)
         self.near_rows_var = tk.IntVar(value=50)
-        self.aim_row_var = tk.IntVar(value=35)   # 偏差计算行，与 MCU g_mc_aim_row 一致
+        self.aim_row_var = tk.IntVar(value=33)   # 偏差计算行，与 MCU g_mc_aim_row 一致
         self.guide_col_var = tk.IntVar(value=98) # 参考列列号（小车视角：最左187/最右0）
+        # 环岛可调参数
+        self.roundabout_lost_threshold_var = tk.IntVar(value=18)
+        self.roundabout_bottom_lost_threshold_var = tk.IntVar(value=15)
+        self.roundabout_jump_threshold_var = tk.IntVar(value=3)
+        self.roundabout_stable_threshold_var = tk.IntVar(value=4)
+        self.roundabout_mid_col_dist_var = tk.IntVar(value=40)
+        self.roundabout_mid_outward_rows_var = tk.IntVar(value=3)  # 中拐点上下连续向外行数
+        self.roundabout_exit_slope_coeff_var = tk.DoubleVar(value=2.0)  # 出环补线斜率系数
         self.frame_var = tk.StringVar(value="等待加载图像")
         self.frame_position_var = tk.StringVar(value="未加载帧")
         self.frame_jump_var = tk.StringVar(value="1")
@@ -97,16 +113,18 @@ class HostComputerApp(tk.Tk):
         self.deviation_var = tk.StringVar(value="-- px")
         self.road_type_var = tk.StringVar(value="等待识别")
         self.road_nearest_intersection_var = tk.StringVar(value="最近交点：--")
-        self.road_intersection_thresholds_var = tk.StringVar(value="弯道≤45 · 减速≤50")
+        self.road_intersection_thresholds_var = tk.StringVar(value="弯道≤50 · 减速≤55")
         self.aux_intersection_var = tk.StringVar(value="辅助线交点：--")
-        self.road_curve_intersection_threshold_var = tk.IntVar(value=45)
-        self.road_short_intersection_threshold_var = tk.IntVar(value=50)
+        self.s_curve_info_var = tk.StringVar(value="S弯道点：--")
+        self.road_curve_intersection_threshold_var = tk.IntVar(value=50)
+        self.road_short_intersection_threshold_var = tk.IntVar(value=55)
         self.long_straight_threshold_var = tk.IntVar(value=35)  # 连续直道帧数≥此值 → 长直道
         self.prestart_frames_var = tk.IntVar(value=30)  # 模拟单片机发车等待期帧数，期间直道帧不累计
         self.consecutive_straight_frames = 0                    # 连续直道帧计数（跨帧状态）
         self.frame_straight_count: dict[int, int] = {}          # 每帧处理完后的计数缓存：key=下一帧索引
-        self.frame_road_brake: dict[int, str] = {}              # 进入每帧前的减速区保持类型缓存：key=帧索引，'大减速'/'小减速'/'出弯道加速'/None
-        self.frame_road_base: dict[int, str] = {}               # 进入每帧前的道路基础类型缓存：key=帧索引，'直道'/'减速区'/'弯道'
+        self.frame_road_brake: dict[int, str] = {}              # 进入每帧前的减速区保持类型缓存：key=帧索引，'大减速'/'小减速'/None
+        self.frame_s_curve: dict[int, bool] = {}                # 每帧是否为S弯道缓存：key=帧索引
+        self.frame_roundabout: dict[int, tuple[int, str]] = {}  # 每帧环岛状态缓存：(state, side)
         self.valid_var = tk.StringVar(value="待识别")
         # MCU 运动控制参数（从 config.c 同步）
         self.mcu_cruise_speed = 13
@@ -202,6 +220,9 @@ class HostComputerApp(tk.Tk):
         ttk.Label(header_road, textvariable=self.aux_intersection_var, style="HeaderSub.TLabel").grid(
             row=2, column=0, columnspan=3, sticky="w", pady=(2, 0)
         )
+        ttk.Label(header_road, textvariable=self.s_curve_info_var, style="HeaderSub.TLabel").grid(
+            row=3, column=0, columnspan=3, sticky="w", pady=(2, 0)
+        )
         ttk.Button(header, text="串口助手", command=self._open_serial_assistant).grid(row=0, column=2, rowspan=2, sticky="e", padx=(4, 8))
         ttk.Button(header, text="读取参数槽位", command=self._open_profile_reader).grid(row=0, column=3, rowspan=2, sticky="e", padx=(0, 8))
         ttk.Button(header, text="SD 记录回放", style="Primary.TButton", command=self._open_sd_record).grid(row=0, column=4, rowspan=2, sticky="e", padx=(0, 12))
@@ -247,7 +268,15 @@ class HostComputerApp(tk.Tk):
         self.group_combo = ttk.Combobox(controls, textvariable=self.group_var, state="readonly", width=28)
         self.group_combo.grid(row=1, column=0, sticky="ew", pady=(8, 0))
         controls.columnconfigure(0, weight=1)
+        controls.columnconfigure(1, weight=1)
         self.group_combo.bind("<<ComboboxSelected>>", lambda _e: self._load_files_for_group())
+        self.generate_cache_button = ttk.Button(controls, text="生成/刷新识别缓存", command=self._generate_cache)
+        self.generate_cache_button.grid(row=2, column=0, columnspan=2, sticky="ew", pady=(8, 0))
+        ttk.Label(controls, textvariable=self.cache_state_var, style="Muted.TLabel").grid(
+            row=3, column=0, columnspan=2, sticky="w", pady=(5, 0)
+        )
+        self.cache_progress = ttk.Progressbar(controls, orient="horizontal", length=260, mode="determinate")
+        self.cache_progress.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(2, 6))
 
         nav = ttk.LabelFrame(left, text="帧控制", padding=10)
         nav.grid(row=1, column=0, sticky="ew", pady=(10, 0))
@@ -305,9 +334,10 @@ class HostComputerApp(tk.Tk):
             ("路径", ("中线", self.show_center_line_var), ("十字补线", self.show_cross_repair_var)),
             ("最长白列", ("左侧", self.show_left_longest_var), ("右侧", self.show_right_longest_var)),
             ("辅助", ("路口目标", self.show_road_target_var), ("十字拐点", self.show_cross_turn_points_var)),
-            ("拟合", ("辅助左", self.show_regression_aux_left_var), None),
-            ("拟合", ("辅助右", self.show_regression_aux_right_var), None),
+            ("拟合", ("辅助左", self.show_regression_aux_left_var), ("中线曲线", self.show_center_fit_var)),
+            ("拟合", ("辅助右", self.show_regression_aux_right_var), ("S弯道点", self.show_s_curve_points_var)),
             ("标线", ("偏差行", self.show_aim_row_var), ("参考列", self.show_guide_col_var)),
+            ("标注", ("环岛拐点", self.show_roundabout_points_var), None),
             ("视图", ("原始", self.show_raw_view_var), None),
         )
         for row, (group, first, second) in enumerate(line_groups):
@@ -348,8 +378,19 @@ class HostComputerApp(tk.Tk):
         guide_spin.bind("<FocusOut>", lambda _e: self._render())
         params.columnconfigure(1, weight=1)
 
+        roundabout_params = ttk.LabelFrame(left, text="环岛参数", padding=10)
+        roundabout_params.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        self._roundabout_spin(roundabout_params, "前置丢线阈值", self.roundabout_lost_threshold_var, 5, 50, 0)
+        self._roundabout_spin(roundabout_params, "底部丢线阈值", self.roundabout_bottom_lost_threshold_var, 5, 50, 1)
+        self._roundabout_spin(roundabout_params, "跳变阈值", self.roundabout_jump_threshold_var, 1, 20, 2)
+        self._roundabout_spin(roundabout_params, "稳定阈值", self.roundabout_stable_threshold_var, 1, 20, 3)
+        self._roundabout_spin(roundabout_params, "中上列距", self.roundabout_mid_col_dist_var, 10, 80, 4)
+        self._roundabout_spin(roundabout_params, "中拐向外行", self.roundabout_mid_outward_rows_var, 1, 6, 5)
+        self._roundabout_spin(roundabout_params, "出环斜率系数", self.roundabout_exit_slope_coeff_var, 0.2, 3.0, 6, 0.1)
+        roundabout_params.columnconfigure(1, weight=1)
+
         actions = ttk.LabelFrame(left, text="导出", padding=10)
-        actions.grid(row=4, column=0, sticky="ew", pady=(10, 0))
+        actions.grid(row=5, column=0, sticky="ew", pady=(10, 0))
         ttk.Button(actions, text="导出当前帧 CSV", command=self._export_current_csv).grid(row=0, column=0, sticky="ew")
         ttk.Button(actions, text="批量导出当前组", command=self._batch_export_group).grid(row=1, column=0, sticky="ew", pady=(6, 0))
         actions.columnconfigure(0, weight=1)
@@ -371,7 +412,20 @@ class HostComputerApp(tk.Tk):
         self.deviation_value.grid(row=0, column=1, padx=(5, 12))
         ttk.Label(metrics, text="状态", style="Muted.TLabel").grid(row=0, column=2, sticky="e")
         self.valid_value = tk.Label(metrics, textvariable=self.valid_var, bg="#e5f3eb", fg="#287248", font=("Microsoft YaHei UI", 10, "bold"), padx=9, pady=4)
-        self.valid_value.grid(row=0, column=3, padx=(5, 0))
+        self.valid_value.grid(row=0, column=3, padx=(5, 12))
+        # 方差显示（与偏差/状态并排，颜色与左右边界一致）
+        ttk.Label(metrics, text="左方差", style="Muted.TLabel").grid(row=0, column=4, sticky="e")
+        self.fangcha_left_label = tk.Label(metrics, text="", fg="#ff3c3c", bg="#e8eff1", font=("Consolas", 10, "bold"), padx=6, pady=3)
+        self.fangcha_left_label.grid(row=0, column=5, padx=(4, 12))
+        ttk.Label(metrics, text="右方差", style="Muted.TLabel").grid(row=0, column=6, sticky="e")
+        self.fangcha_right_label = tk.Label(metrics, text="", fg="#288cff", bg="#e8eff1", font=("Consolas", 10, "bold"), padx=6, pady=3)
+        self.fangcha_right_label.grid(row=0, column=7, padx=(4, 12))
+        ttk.Label(metrics, text="左丢线", style="Muted.TLabel").grid(row=0, column=8, sticky="e")
+        self.lost_left_label = tk.Label(metrics, text="", fg="#ff3c3c", bg="#e8eff1", font=("Consolas", 10, "bold"), padx=6, pady=3)
+        self.lost_left_label.grid(row=0, column=9, padx=(4, 12))
+        ttk.Label(metrics, text="右丢线", style="Muted.TLabel").grid(row=0, column=10, sticky="e")
+        self.lost_right_label = tk.Label(metrics, text="", fg="#288cff", bg="#e8eff1", font=("Consolas", 10, "bold"), padx=6, pady=3)
+        self.lost_right_label.grid(row=0, column=11, padx=(4, 0))
 
         self.canvas = tk.Canvas(viewer, background="#202a30", highlightthickness=1, highlightbackground="#cbd7da", highlightcolor="#167d89")
         self.canvas.grid(row=1, column=0, sticky="nsew", pady=(8, 0))
@@ -412,6 +466,13 @@ class HostComputerApp(tk.Tk):
         spin.bind("<Return>", lambda _e: self._refresh())
         spin.bind("<FocusOut>", lambda _e: self._refresh())
 
+    def _roundabout_spin(self, parent: ttk.Frame, label: str, var: tk.Variable, frm, to, row: int, increment: float = 1) -> None:
+        ttk.Label(parent, text=label, style="Muted.TLabel").grid(row=row, column=0, sticky="w")
+        spin = ttk.Spinbox(parent, from_=frm, to=to, increment=increment, textvariable=var, width=8, command=self._refresh)
+        spin.grid(row=row, column=1, sticky="ew", padx=(8, 0))
+        spin.bind("<Return>", lambda _e: self._refresh())
+        spin.bind("<FocusOut>", lambda _e: self._refresh())
+
     def _confirm_road_thresholds(self) -> None:
         """点击"确认"后立即按新阈值刷新道路判断显示。"""
         self._update_road_panel()
@@ -446,6 +507,10 @@ class HostComputerApp(tk.Tk):
             self.road_type_var.set("等待识别")
             self.road_nearest_intersection_var.set("最近交点：--")
             self.road_type_value.configure(bg="#e8eff1", fg="#4d6872")
+            self.fangcha_left_label.config(text="")
+            self.fangcha_right_label.config(text="")
+            self.lost_left_label.config(text="")
+            self.lost_right_label.config(text="")
             return
 
         curve_threshold = self.road_curve_intersection_threshold_var.get()
@@ -457,6 +522,10 @@ class HostComputerApp(tk.Tk):
             self.road_type_var.set("阈值设置错误")
             self.road_nearest_intersection_var.set("最近交点：--")
             self.road_type_value.configure(bg="#f9ead9", fg="#a15a16")
+            self.fangcha_left_label.config(text="")
+            self.fangcha_right_label.config(text="")
+            self.lost_left_label.config(text="")
+            self.lost_right_label.config(text="")
             return
 
         active_point = self.aux_intersections.get(self.locked_intersection_side)
@@ -481,12 +550,10 @@ class HostComputerApp(tk.Tk):
             self.consecutive_straight_frames = self.frame_straight_count[self.current_index]
         prev_straight_count = self.consecutive_straight_frames
         # 减速区保持：本帧处于减速区时，类型由"进入减速区时的前驱状态"决定并全程保持：
-        #   进入前是弯道      → 出弯道加速（用直道速度加速出弯，不触发减速）
         #   进入前是长直道    → 大减速（保持到离开减速区）
         #   进入前是短直道    → 小减速（保持到离开减速区）
         #   上一帧已在减速区  → 保持进入时定的类型
         prev_brake_type = self.frame_road_brake.get(self.current_index)
-        prev_base = self.frame_road_base.get(self.current_index)
         long_threshold = self.long_straight_threshold_var.get()
         # 模拟单片机发车等待期：前 N 帧直道不累计（与 MCU g_prestart_ticks 冻结逻辑一致）
         prestart = self.current_index < self.prestart_frames_var.get()
@@ -498,14 +565,10 @@ class HostComputerApp(tk.Tk):
         elif base == "减速区":
             if prev_brake_type == "大减速":
                 road_type, bg, fg = "大减速", "#f9dcae", "#8a5a0d"
+                brake_keep = "大减速"
             elif prev_brake_type == "小减速":
                 road_type, bg, fg = "小减速", "#fff1d6", "#95611b"
-            elif prev_brake_type == "出弯道加速":
-                road_type, bg, fg = "出弯道加速", "#e5f3eb", "#287248"
-            elif prev_base == "弯道":
-                # 上一帧是弯道：当前是出弯过渡，用直道速度，不触发减速。
-                road_type, bg, fg = "出弯道加速", "#e5f3eb", "#287248"
-                brake_keep = "出弯道加速"
+                brake_keep = "小减速"
             elif long_threshold > 0 and prev_straight_count >= long_threshold:
                 road_type, bg, fg = "大减速", "#f9dcae", "#8a5a0d"
                 brake_keep = "大减速"
@@ -520,10 +583,61 @@ class HostComputerApp(tk.Tk):
                 road_type, bg, fg = "长直道", "#d9ecf7", "#1f6f9e"
             else:
                 road_type, bg, fg = "短直道", "#e5f3eb", "#287248"
+        # S 弯道检测：S弯道点 ≥ 2 且非十字补线 → 覆盖为"S弯道"，紫色显示，不降速
+        s_points = self._detect_s_curve_points(
+            self.result.center_line,
+            self.result.center_visible_start,
+            self.result.height,
+        )
+        split_detected = self._check_center_split(
+            self.result.center_line,
+            self.result.center_visible_start,
+            self.result.height,
+        )
+        # 无断裂判断时原本应该判S弯道吗？（后续用于断裂废除显示）
+        is_s_original = len(s_points) >= 2 and not self.result.cross_active
+        is_s_curve = False
+        forced = False   # True=本帧为强制纠正（不计入S历史，强制只使用一次）
+        forced_suffix = ""
+        s_abandoned_suffix = ""   # 断裂废除S弯道的显示后缀
+        # 正常S弯道：无断裂才生效
+        if is_s_original and not split_detected:
+            is_s_curve = True
+            road_type, bg, fg = "S弯道", "#ede6f8", "#5a3aa1"
+            self.consecutive_straight_frames = 0
+            brake_keep = None
+        # 断裂废除：原本是S弯道但有断裂 → 不切S，保留原道路类型，追加提示
+        elif is_s_original and split_detected:
+            s_abandoned_suffix = "（原应S弯道·中线断裂废除）"
+        # 强制S弯道：不受断裂影响，照常生效
+        if not is_s_curve:
+            if (road_type in ("小减速", "大减速")
+                  and not self.result.cross_active):
+                # 防误判：连续两个S弯道之后出现减速区 → 强制判为S弯道
+                prev1_s = self.frame_s_curve.get(self.current_index - 1, False)
+                prev2_s = self.frame_s_curve.get(self.current_index - 2, False)
+                if prev1_s and prev2_s:
+                    road_type, bg, fg = "S弯道", "#ede6f8", "#5a3aa1"
+                    forced_suffix = "（误判·强制S弯道）"
+                    is_s_curve = True
+                    forced = True
+                    self.consecutive_straight_frames = 0
+                    brake_keep = None
+            elif (self.result.cross_active
+                  and self.frame_s_curve.get(self.current_index - 1, False)
+                  and self.frame_s_curve.get(self.current_index - 2, False)):
+                # 防误判：连续两个S弯道之后出现十字补线 → 强制判为S弯道（与减速区误判同理）
+                road_type, bg, fg = "S弯道", "#ede6f8", "#5a3aa1"
+                forced_suffix = "（误判·强制S弯道）"
+                is_s_curve = True
+                forced = True
+                self.consecutive_straight_frames = 0
+                brake_keep = None
         # 缓存处理完本帧后的计数，作为下一帧（current_index+1）进入时的状态。
         self.frame_straight_count[self.current_index + 1] = self.consecutive_straight_frames
         self.frame_road_brake[self.current_index + 1] = brake_keep
-        self.frame_road_base[self.current_index + 1] = base
+        # 强制纠正的帧不计入S历史：强制只使用一次，避免连锁强制
+        self.frame_s_curve[self.current_index] = is_s_curve and not forced
         if self.result.cross_active:
             road_type += " · 十字补线"
         diag = getattr(self.result, "diag_cross", "")
@@ -533,16 +647,58 @@ class HostComputerApp(tk.Tk):
         diag_suffix = f"·{zone}" if zone else ""
         if diag == "left":
             if invalid:
-                road_type, bg, fg = (
-                    f"左斜入无效({invalid})·回退普通十字", "#f9ead9", "#a15a16")
+                # 斜入十字不成功：保持回退后的普通道路显示，不提示失败原因。
+                # 原显示逻辑：road_type, bg, fg = (
+                #     f"左斜入无效({invalid})·回退普通十字", "#f9ead9", "#a15a16")
+                pass
             else:
                 road_type, bg, fg = f"左斜入十字{diag_suffix}", "#fbe4ef", "#b23a6f"
         elif diag == "right":
             if invalid:
-                road_type, bg, fg = (
-                    f"右斜入无效({invalid})·回退普通十字", "#f9ead9", "#a15a16")
+                # 斜入十字不成功：保持回退后的普通道路显示，不提示失败原因。
+                # 原显示逻辑：road_type, bg, fg = (
+                #     f"右斜入无效({invalid})·回退普通十字", "#f9ead9", "#a15a16")
+                pass
             else:
                 road_type, bg, fg = f"右斜入十字{diag_suffix}", "#e6e0f8", "#5a3aa1"
+        road_type += forced_suffix
+        if s_abandoned_suffix:
+            road_type += s_abandoned_suffix
+        # ===== 环岛显示：最高优先级，覆盖所有其他道路类型 =====
+        if hasattr(self.result, "roundabout_active") and self.result.roundabout_active:
+            hd_state = self.result.roundabout_state
+            hd_side = self.result.roundabout_side
+            state_labels = {
+                1: "直道接入", 2: "弯道接入", 3: "拉线入环",
+                4: "环岛转弯", 5: "拉线出环", 6: "直道摆正", 7: "拉线直行",
+            }
+            state_label = state_labels.get(hd_state, f"状态{hd_state}")
+            side_label = "左环岛" if hd_side == "left" else "右环岛" if hd_side == "right" else "环岛"
+            road_type = f"{side_label}·{state_label}"
+            if hd_state == 3:
+                # 状态3附加A B条件满足情况："●"=命中 / "○"=未命中
+                bits = getattr(self.result, "state3_cond_bits", "")
+                if bits:
+                    marks = "".join(
+                        "●" if b == "1" else "○" for b in bits)
+                    road_type += f"  [{marks}]  A B"
+            bg = "#d6eaf8"   # 浅蓝背景
+            fg = "#1a5276"   # 深蓝文字
+        # ===== 方差和丢线行数显示（颜色与左右边界一致） =====
+        _lf = getattr(self.result, "left_fangcha", 0)
+        _rf = getattr(self.result, "right_fangcha", 0)
+        _ll = getattr(self.result, "left_lost_rows", 0)
+        _rl = getattr(self.result, "right_lost_rows", 0)
+        self.fangcha_left_label.config(text=f"{_lf}")
+        self.fangcha_right_label.config(text=f"{_rf}")
+        self.lost_left_label.config(text=f"{_ll}")
+        self.lost_right_label.config(text=f"{_rl}")
+        # 缓存环岛状态
+        self.frame_roundabout[self.current_index] = (
+            getattr(self.result, "roundabout_state", 0),
+            getattr(self.result, "roundabout_side", ""),
+        )
+        # ===== 环岛显示结束 =====
         self.road_type_var.set(road_type)
         self.road_type_value.configure(bg=bg, fg=fg)
 
@@ -571,12 +727,38 @@ class HostComputerApp(tk.Tk):
             corner_row = getattr(self.result, "diag_corner_row", -1)
             if corner_row > 0:
                 label += f" 拐点第{corner_row}行"
-            invalid = getattr(self.result, "diag_cross_invalid", "")
-            if invalid:
-                label += f" 无效({invalid})"
+            # 斜入不成功原因不再提示（原逻辑：invalid → label += f" 无效({invalid})"）
             self.aux_intersection_var.set(
                 f"{self.aux_intersection_var.get()}  · {label}"
             )
+        # S 弯道点检测信息
+        if self.result is not None:
+            points = self._detect_s_curve_points(
+                self.result.center_line,
+                self.result.center_visible_start,
+                self.result.height,
+            )
+            split_detected = self._check_center_split(
+                self.result.center_line,
+                self.result.center_visible_start,
+                self.result.height,
+            )
+            is_s_original = len(points) >= 2 and not self.result.cross_active
+            if is_s_original and split_detected:
+                rows = " ".join(f"第{r}行" for r, _ in points)
+                self.s_curve_info_var.set(
+                    f"S弯道点：{len(points)}（原应S弯道·中线断裂废除）· {rows}"
+                )
+            else:
+                count = len(points)
+                if count == 0:
+                    self.s_curve_info_var.set("S弯道点：0（直道/单弯）")
+                else:
+                    rows = " ".join(f"第{r}行" for r, _ in points)
+                    label = "S弯道" if count >= 2 else "单弯"
+                    self.s_curve_info_var.set(f"S弯道点：{count}（{label}）· {rows}")
+        else:
+            self.s_curve_info_var.set("S弯道点：--")
 
     def _switch_algorithm(self) -> None:
         """MyCar is the only retained algorithm; reset it for the current frame."""
@@ -595,7 +777,179 @@ class HostComputerApp(tk.Tk):
         self.consecutive_straight_frames = 0
         self.frame_straight_count.clear()
         self.frame_road_brake.clear()
-        self.frame_road_base.clear()
+        self.frame_s_curve.clear()
+        self.frame_roundabout.clear()
+
+    def _cache_path_for_files(self) -> str:
+        if not self.files:
+            return ""
+        return os.path.join(os.path.dirname(self.files[0]), "_frame_cache.json")
+
+    def _result_to_dict(self) -> dict:
+        return json.loads(json.dumps(vars(self.result)))
+
+    def _cache_params_snapshot(self) -> dict:
+        """影响识别结果的全部参数快照，用于判断缓存是否过期。"""
+        return {
+            "width": self.width_var.get(),
+            "height": self.height_var.get(),
+            "near_rows": self.near_rows_var.get(),
+            "aim_row": self.aim_row_var.get(),
+            "white_is_road": self.white_is_road_var.get(),
+            "roundabout_lost": self.roundabout_lost_threshold_var.get(),
+            "roundabout_bottom_lost": self.roundabout_bottom_lost_threshold_var.get(),
+            "jump": self.roundabout_jump_threshold_var.get(),
+            "stable": self.roundabout_stable_threshold_var.get(),
+            "mid_col_dist": self.roundabout_mid_col_dist_var.get(),
+            "mid_outward": self.roundabout_mid_outward_rows_var.get(),
+            "exit_slope": self.roundabout_exit_slope_coeff_var.get(),
+            "prestart_frames": self.prestart_frames_var.get(),
+        }
+
+    def _apply_cached_result(self, entry: dict) -> None:
+        """恢复该帧完整结果 + 顺序显示状态，保证任意顺序查看显示一致。"""
+        self.result = LineFitResult(**entry["result"])
+        self.locked_intersection_side = entry.get("locked_side")
+        idx = self.current_index
+        # 直道计数：进入本帧前的计数 + 处理完后的计数
+        self.consecutive_straight_frames = entry.get("straight_before", 0)
+        self.frame_straight_count[idx] = self.consecutive_straight_frames
+        self.frame_straight_count[idx + 1] = entry.get("straight_after", 0)
+        # 减速保持类型（本帧前驱 + 本帧结果）
+        if "brake_cur" in entry:
+            self.frame_road_brake[idx] = entry.get("brake_cur")
+        if "brake_next" in entry:
+            self.frame_road_brake[idx + 1] = entry.get("brake_next")
+        # S 弯道历史（本帧 + 前两帧），供强制纠正判定
+        self.frame_s_curve[idx] = entry.get("s_curve", False)
+        self.frame_s_curve[idx - 1] = entry.get("s_prev1", False)
+        self.frame_s_curve[idx - 2] = entry.get("s_prev2", False)
+        self.aux_intersections = self._find_aux_intersections()
+
+    def _generate_cache(self) -> None:
+        """同步顺序跑完当前数据集全部帧，固化每帧完整结果与顺序显示状态。"""
+        if not self.files:
+            return
+        resume_index = self.current_index
+        self.algorithm.reset()         # 正放状态机从状态0开始
+        self._reset_intersection_lock()
+        self._reset_straight_counter()
+        self.cache_generating = True
+        self.cache_progress.configure(maximum=max(1, len(self.files)), value=0)
+        self.cache_state_var.set(f"识别缓存：更新中 0/{len(self.files)}")
+        self.generate_cache_button.configure(state="disabled")
+        self.play_button.configure(state="disabled")
+        cache = {}
+        failed = 0
+        try:
+            for idx, path in enumerate(self.files):
+                self.current_index = idx
+                try:
+                    loaded = load_bmp_gray(path)
+                    self.loaded_gray = self._adapt_loaded_image(loaded.gray)
+                    self._process_loaded()   # 算法正放 + 交点锁定状态推进
+                    # 捕获道路面板顺序状态（进入本帧前）
+                    straight_before = self.frame_straight_count.get(
+                        idx, self.consecutive_straight_frames)
+                    brake_cur = self.frame_road_brake.get(idx)
+                    s_prev1 = self.frame_s_curve.get(idx - 1, False)
+                    s_prev2 = self.frame_s_curve.get(idx - 2, False)
+                    self._update_road_panel()   # 推进直道计数/减速保持/S历史
+                    cache[idx] = {
+                        "result": self._result_to_dict(),
+                        "locked_side": self.locked_intersection_side,
+                        "straight_before": straight_before,
+                        "straight_after": self.consecutive_straight_frames,
+                        "brake_cur": brake_cur,
+                        "brake_next": self.frame_road_brake.get(idx + 1),
+                        "s_curve": self.frame_s_curve.get(idx, False),
+                        "s_prev1": s_prev1,
+                        "s_prev2": s_prev2,
+                    }
+                except Exception:
+                    failed += 1   # 单帧失败不中断整体生成，该帧回放时实时计算
+                self.cache_progress.configure(value=idx + 1)
+                self.cache_state_var.set(
+                    f"识别缓存：更新中 {idx + 1}/{len(self.files)}")
+                self.update_idletasks()
+            self.cache_path = self._cache_path_for_files()
+            payload = {
+                "version": 12,
+                "created": __import__("datetime").datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "params": self._cache_params_snapshot(),
+                "frames": {str(k): v for k, v in cache.items()},
+            }
+            with open(self.cache_path, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False)
+            self.frame_cache = cache
+            if failed:
+                self.cache_state_var.set(
+                    f"识别缓存：已生成 {len(cache)}/{len(self.files)} 帧（{failed} 帧失败）")
+            else:
+                self.cache_state_var.set(f"识别缓存：已生成 {len(cache)} 帧")
+        except Exception as exc:
+            self.cache_state_var.set(f"识别缓存：生成失败 {exc}")
+        finally:
+            self.cache_generating = False
+            self.cache_progress.configure(value=len(self.files))
+            self.generate_cache_button.configure(state="normal")
+            self.play_button.configure(state="normal")
+            if self.files:
+                self.current_index = max(0, min(resume_index, len(self.files) - 1))
+                self.file_list.selection_clear(0, tk.END)
+                self.file_list.selection_set(self.current_index)
+                self.file_list.see(self.current_index)
+                self._load_current_frame()
+
+    def _load_cache_for_group(self) -> None:
+        """打开数据集时：缓存有效（版本/参数/帧数一致）则加载，否则自动重建。"""
+        self.frame_cache = {}
+        self.cache_path = ""
+        if not self.files:
+            self.cache_state_var.set("识别缓存：未生成")
+            return
+        self.cache_path = self._cache_path_for_files()
+        valid = False
+        if os.path.isfile(self.cache_path):
+            try:
+                with open(self.cache_path, encoding="utf-8") as f:
+                    payload = json.load(f)
+                frames = payload.get("frames", {})
+                if (payload.get("version") == 12
+                        and len(frames) == len(self.files)
+                        and payload.get("params") == self._cache_params_snapshot()):
+                    self.frame_cache = {int(k): v for k, v in frames.items()}
+                    self.cache_state_var.set(f"识别缓存：已加载 {len(self.frame_cache)} 帧")
+                    valid = True
+            except Exception:
+                pass
+        if not valid:
+            if os.path.isfile(self.cache_path):
+                self.cache_state_var.set("识别缓存：已过期，正在重建…")
+            else:
+                self.cache_state_var.set("识别缓存：未生成，正在生成…")
+            self._generate_cache()
+        else:
+            # 缓存有效：立即刷新到新数据集第 0 帧（生成分支已在 finally 里刷新）
+            self._load_current_frame()
+
+    def _schedule_cache_regen(self) -> None:
+        """参数变更后防抖自动重建缓存，保证显示与当前参数一致。"""
+        if not self.files:
+            return
+        if self._regen_job is not None:
+            self.after_cancel(self._regen_job)
+        self._regen_job = self.after(1000, self._auto_regen_cache)
+
+    def _auto_regen_cache(self) -> None:
+        self._regen_job = None
+        if self.cache_generating or not self.files:
+            return
+        if self.playing:   # 重建期间禁止播放，先暂停
+            self.playing = False
+            self.play_button.configure(text="播放")
+        self.cache_state_var.set("识别缓存：参数已变更，正在重建…")
+        self._generate_cache()
 
     def _choose_dataset(self) -> None:
         folder = filedialog.askdirectory(initialdir=self.dataset_root, title="选择 PVC 数据集文件夹")
@@ -607,6 +961,14 @@ class HostComputerApp(tk.Tk):
         self.groups = list_image_groups(self.dataset_root)
         if not self.groups and os.path.isdir(self.dataset_root):
             self.groups = [self.dataset_root]
+        # 环岛文件夹排到最前面，方便打开时默认显示环岛图片
+        import re
+        def _group_sort_key(g: str) -> tuple:
+            base = os.path.basename(g)
+            is_roundabout = "环岛" in base
+            nat = [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", base)]
+            return (0 if is_roundabout else 1, nat)
+        self.groups.sort(key=_group_sort_key)
         labels = [os.path.relpath(group, self.dataset_root) for group in self.groups]
         labels = ["." if label == "." else label for label in labels]
         self.group_combo["values"] = labels
@@ -618,10 +980,25 @@ class HostComputerApp(tk.Tk):
             self.file_list.delete(0, tk.END)
             self.status_var.set("未找到 BMP 图像")
 
+    def _clear_view(self) -> None:
+        """切换/打开数据集时清空右侧画面与状态，避免残留上一数据集。"""
+        self.canvas.delete("all")
+        self.image_render_rect = None
+        self.result = None
+        self.aux_intersections = {"left": None, "right": None}
+        self.locked_intersection_side = None
+        self.playing = False
+        self.play_button.configure(text="播放")
+        self.road_type_var.set("等待识别")
+        self.road_nearest_intersection_var.set("最近交点：--")
+        self.frame_var.set("-- / -- · 未加载")
+        self.frame_position_var.set("第 -- / -- 张")
+
     def _load_files_for_group(self) -> None:
         idx = self.group_combo.current()
         if idx < 0 or idx >= len(self.groups):
             return
+        self._clear_view()
         self.files = list_bmp_files(self.groups[idx])
         self.algorithm.reset()
         self._reset_intersection_lock()
@@ -636,9 +1013,11 @@ class HostComputerApp(tk.Tk):
             self.file_list.insert(tk.END, os.path.basename(path))
         if self.files:
             self.file_list.selection_set(0)
-            self._load_current_frame()
+            self._load_cache_for_group()   # 打开即生成/加载识别缓存，播放只读缓存
 
     def _on_file_selected(self, _event: tk.Event) -> None:
+        if self.cache_generating:
+            return
         selection = self.file_list.curselection()
         if selection:
             target = int(selection[0])
@@ -652,7 +1031,7 @@ class HostComputerApp(tk.Tk):
             self._load_current_frame()
 
     def _move_frame(self, delta: int) -> None:
-        if not self.files:
+        if not self.files or self.cache_generating:
             return
         target = (self.current_index + delta) % len(self.files)
         if abs(target - self.current_index) > 1:
@@ -661,6 +1040,7 @@ class HostComputerApp(tk.Tk):
             self._reset_straight_counter()
         elif delta < 0:
             self._reset_intersection_lock()
+            self.algorithm.reset()
         self.current_index = target
         self.file_list.selection_clear(0, tk.END)
         self.file_list.selection_set(self.current_index)
@@ -668,7 +1048,7 @@ class HostComputerApp(tk.Tk):
         self._load_current_frame()
 
     def _jump_to_frame(self) -> None:
-        if not self.files:
+        if not self.files or self.cache_generating:
             return
         try:
             target = int(self.frame_jump_var.get()) - 1
@@ -683,6 +1063,7 @@ class HostComputerApp(tk.Tk):
             self._reset_straight_counter()
         elif target <= self.current_index:
             self._reset_intersection_lock()
+            self.algorithm.reset()
         self.current_index = target
         self.file_list.selection_clear(0, tk.END)
         self.file_list.selection_set(self.current_index)
@@ -701,6 +1082,8 @@ class HostComputerApp(tk.Tk):
         self._jump_to_frame()
 
     def _toggle_play(self) -> None:
+        if self.cache_generating:
+            return
         self.playing = not self.playing
         self.play_button.configure(text="暂停" if self.playing else "播放")
         if self.playing:
@@ -726,7 +1109,11 @@ class HostComputerApp(tk.Tk):
         try:
             loaded = load_bmp_gray(self.files[self.current_index])
             self.loaded_gray = self._adapt_loaded_image(loaded.gray)
-            self._process_loaded()
+            cached = self.frame_cache.get(self.current_index)
+            if cached is not None and "result" in cached:
+                self._apply_cached_result(cached)   # 走缓存回放，保证正倒放一致
+            else:
+                self._process_loaded()              # 无缓存时实时计算
             self._render()
             self._update_status(loaded.original_width, loaded.original_height)
         except Exception as exc:
@@ -746,10 +1133,20 @@ class HostComputerApp(tk.Tk):
         if not self.files:
             return
         self._load_current_frame()
+        # 算法相关参数已变更 → 防抖后自动重建缓存，保证缓存与参数一致
+        self._schedule_cache_regen()
 
     def _process_loaded(self) -> None:
         if self.loaded_gray is None:
             return
+        # 同步环岛可调参数到算法实例
+        self.algorithm.roundabout_lost_threshold = self.roundabout_lost_threshold_var.get()
+        self.algorithm.roundabout_bottom_lost_threshold = self.roundabout_bottom_lost_threshold_var.get()
+        self.algorithm.roundabout_jump_threshold = self.roundabout_jump_threshold_var.get()
+        self.algorithm.roundabout_stable_threshold = self.roundabout_stable_threshold_var.get()
+        self.algorithm.roundabout_mid_col_dist = self.roundabout_mid_col_dist_var.get()
+        self.algorithm.roundabout_mid_outward_rows = self.roundabout_mid_outward_rows_var.get()
+        self.algorithm.roundabout_exit_slope_coeff = self.roundabout_exit_slope_coeff_var.get()
         self.result = self.algorithm.process(self.loaded_gray, self._params())
         self.aux_intersections = self._find_aux_intersections()
         self._update_intersection_lock()
@@ -803,8 +1200,14 @@ class HostComputerApp(tk.Tk):
         if self.overlay_var.get():
             self._draw_regression_lines(x, y, src_w, src_h, scale)
             self._draw_aux_intersections(x, y, src_w, src_h, scale)
+        if self.overlay_var.get() and self.show_center_fit_var.get():
+            self._draw_center_fit_curve(x, y, src_w, src_h, scale)
+        if self.overlay_var.get() and self.show_s_curve_points_var.get():
+            self._draw_s_curve_points(x, y, src_w, src_h, scale)
         if self.overlay_var.get() and self.show_cross_turn_points_var.get():
             self._draw_cross_turn_points(x, y, src_w, src_h, scale)
+        if self.overlay_var.get() and self.show_roundabout_points_var.get():
+            self._draw_roundabout_points(x, y, src_w, src_h, scale)
         if self.overlay_var.get():
             self._draw_control_boundary(x, y, src_w * scale, src_h, scale)
         if self.overlay_var.get() and self.show_aim_row_var.get():
@@ -978,6 +1381,7 @@ class HostComputerApp(tk.Tk):
                 self.aim_row_var.set(aim)
                 self._process_loaded()   # 偏差行变化 → 重新计算偏差
                 self._render()
+                self._schedule_cache_regen()   # 偏差行影响缓存结果 → 防抖重建
         elif self.drag_target == "col":
             col = max(0, min(self.result.width - 1, column))
             if col != self.guide_col_var.get():
@@ -1091,6 +1495,199 @@ class HostComputerApp(tk.Tk):
             self.canvas.create_line(*coords, fill="#17242b", width=line_width + 2, dash=dash)
             self.canvas.create_line(*coords, fill=color, width=line_width, dash=dash)
 
+    @staticmethod
+    def _fit_center_cubic(
+        center_line: list[int], start: int, end: int
+    ) -> tuple[float, float, float, float] | None:
+        """用最小二乘法将中线拟合成三次多项式 x = a*y³ + b*y² + c*y + d。
+
+        返回 (a, b, c, d)；数据不足或矩阵奇异时返回 None。
+        """
+        n = end - start
+        if n < 4:
+            return None
+        # 构造 4×4 正规方程矩阵 X^T·X·coef = X^T·x
+        # 设计矩阵列: [1, y, y², y³]，系数: [d, c, b, a]
+        sy = sy2 = sy3 = sy4 = sy5 = sy6 = 0.0
+        sx = sxy = sxty2 = sxty3 = 0.0
+        for y in range(start, end):
+            x = center_line[y]
+            y2 = y * y
+            y3 = y2 * y
+            y4 = y3 * y
+            y5 = y4 * y
+            y6 = y5 * y
+            sy += y
+            sy2 += y2
+            sy3 += y3
+            sy4 += y4
+            sy5 += y5
+            sy6 += y6
+            sx += x
+            sxy += x * y
+            sxty2 += x * y2
+            sxty3 += x * y3
+        mat = [
+            [float(n), sy, sy2, sy3],
+            [sy, sy2, sy3, sy4],
+            [sy2, sy3, sy4, sy5],
+            [sy3, sy4, sy5, sy6],
+        ]
+        rhs = [sx, sxy, sxty2, sxty3]
+        # 高斯消元法求解 4×4 线性方程组
+        for col in range(4):
+            # 选主元
+            pivot = col
+            for r in range(col + 1, 4):
+                if abs(mat[r][col]) > abs(mat[pivot][col]):
+                    pivot = r
+            if abs(mat[pivot][col]) < 1e-12:
+                return None  # 矩阵奇异
+            mat[col], mat[pivot] = mat[pivot], mat[col]
+            rhs[col], rhs[pivot] = rhs[pivot], rhs[col]
+            pivot_val = mat[col][col]
+            for r in range(col + 1, 4):
+                factor = mat[r][col] / pivot_val
+                if factor == 0:
+                    continue
+                for c in range(col, 4):
+                    mat[r][c] -= factor * mat[col][c]
+                rhs[r] -= factor * rhs[col]
+        # 回代
+        coef = [0.0] * 4
+        for col in range(3, -1, -1):
+            val = rhs[col]
+            for c in range(col + 1, 4):
+                val -= mat[col][c] * coef[c]
+            coef[col] = val / mat[col][col]
+        d, c, b, a = coef  # [d, c, b, a]
+        return a, b, c, d
+
+    def _draw_center_fit_curve(
+        self, image_x: int, image_y: int, width: int, height: int, scale: int
+    ) -> None:
+        """将中线全部行拟合为三次多项式曲线并叠加显示。"""
+        if self.result is None:
+            return
+        center = self.result.center_line
+        start = self.result.center_visible_start
+        end = self.result.height
+        if end - start < 4:
+            return
+        fit = self._fit_center_cubic(center, start, end)
+        if fit is None:
+            return
+        a, b, c, d = fit
+        coords: list[int] = []
+        for row in range(height):
+            col = a * row ** 3 + b * row ** 2 + c * row + d
+            display_col, display_row = self._display_point(
+                round(col), row, width, height
+            )
+            coords.extend((
+                image_x + display_col * scale + scale // 2,
+                image_y + display_row * scale + scale // 2,
+            ))
+        # 深色描边 + 橙色主线
+        self.canvas.create_line(*coords, fill="#17242b", width=4)
+        self.canvas.create_line(*coords, fill="#ff8c00", width=2)
+
+    @staticmethod
+    def _check_center_split(
+        center_line: list[int], start: int, end: int
+    ) -> bool:
+        """扫描中线有效行，任意相邻行 abs(delta)>7 即判定断裂。
+
+        十字补线激活时，传入的 center_line 已是补线后结果，直接扫描即可。
+        """
+        for row in range(start + 1, end):
+            delta = center_line[row] - center_line[row - 1]
+            if abs(delta) > 7:
+                return True
+        return False
+
+    @staticmethod
+    def _detect_s_curve_points(
+        center_line: list[int], start: int, end: int
+    ) -> list[tuple[int, int]]:
+        """逐行检测中线趋势反转，返回确认的 S 弯道点列表。
+
+        返回 [(row, trend), ...]，trend: 1=增转减, -1=减转增。
+        去抖规则：趋势反转时先标记候选，连续 4 行新趋势持续才确认；
+        中途变回旧趋势则判为噪点；x 不变的行直接跳过。
+        """
+        if end - start < 6:
+            return []
+        confirmed: list[tuple[int, int]] = []
+        last_trend = 0       # 0=未确定, 1=增, -1=减
+        candidate_row = -1   # 候选 S 弯道点行号
+        candidate_trend = 0  # 候选点的新趋势
+        confirm_count = 0    # 连续匹配候选新趋势的行数
+
+        for row in range(start + 1, end):
+            delta = center_line[row] - center_line[row - 1]
+            if delta > 0:
+                trend = 1
+            elif delta < 0:
+                trend = -1
+            else:
+                # x 不变：直接跳过，不参与候选验证
+                continue
+
+            if candidate_row >= 0:
+                # 验证候选点
+                if trend == candidate_trend:
+                    confirm_count += 1
+                    if confirm_count >= 4:
+                        # 连续 4 行新趋势持续 → 确认 S 弯道点
+                        confirmed.append((candidate_row, candidate_trend))
+                        last_trend = candidate_trend
+                        candidate_row = -1
+                        candidate_trend = 0
+                        confirm_count = 0
+                else:
+                    # 变回旧趋势 → 噪点，丢弃候选
+                    candidate_row = -1
+                    candidate_trend = 0
+                    confirm_count = 0
+            else:
+                if last_trend == 0:
+                    last_trend = trend
+                elif trend != last_trend:
+                    # 趋势反转 → 新候选
+                    candidate_row = row
+                    candidate_trend = trend
+                    confirm_count = 0
+        return confirmed
+
+    def _draw_s_curve_points(
+        self, image_x: int, image_y: int, width: int, height: int, scale: int
+    ) -> None:
+        """在图上标注确认的 S 弯道点。"""
+        if self.result is None:
+            return
+        center = self.result.center_line
+        start = self.result.center_visible_start
+        end = self.result.height
+        points = self._detect_s_curve_points(center, start, end)
+        if not points:
+            return
+        radius = max(4, scale)
+        for row, _trend in points:
+            col = center[row]
+            display_col, display_row = self._display_point(col, row, width, height)
+            cx = image_x + display_col * scale + scale // 2
+            cy = image_y + display_row * scale + scale // 2
+            # 深色描边 + 金色圆圈
+            self.canvas.create_oval(
+                cx - radius, cy - radius, cx + radius, cy + radius,
+                fill="#17242b", outline="#17242b", width=1,
+            )
+            self.canvas.create_oval(
+                cx - radius + 2, cy - radius + 2, cx + radius - 2, cy + radius - 2,
+                fill="#ffd700", outline="#ffd700", width=1,
+            )
+
     def _draw_aux_intersections(
         self, image_x: int, image_y: int, width: int, height: int, scale: int
     ) -> None:
@@ -1134,6 +1731,8 @@ class HostComputerApp(tk.Tk):
             return
         radius = max(8, scale * 3)
         for column, row, label, src in self.result.cross_turn_points:
+            if src == "roundabout":
+                continue
             if not (0 <= column < width and 0 <= row < height):
                 continue
             column, row = self._display_point(column, row, width, height)
@@ -1182,6 +1781,49 @@ class HostComputerApp(tk.Tk):
                 font=("Microsoft YaHei UI", 10, "bold"),
             )
 
+    def _draw_roundabout_points(
+        self, image_x: int, image_y: int, width: int, height: int, scale: int
+    ) -> None:
+        """用菱形标记显示环岛拐点，与十字拐点（圆/方块）区分。"""
+        if self.result is None:
+            return
+        pts = getattr(self.result, "roundabout_turn_points", [])
+        if not pts:
+            return
+        display_top = self.result.center_visible_start
+        radius = max(8, scale * 3)
+        color = "#00bfff"   # 深天蓝：环岛拐点
+        for col, row, label in pts:
+            display_row = row + display_top
+            if not (0 <= col < width and 0 <= display_row < height):
+                continue
+            dcol, drow = self._display_point(col, display_row, width, height)
+            cx = image_x + dcol * scale + scale // 2
+            cy = image_y + drow * scale + scale // 2
+            # 菱形（区别于十字的圆形/方块）
+            self.canvas.create_polygon(
+                cx, cy - radius, cx + radius, cy, cx, cy + radius, cx - radius, cy,
+                outline="#101820", width=6,
+            )
+            self.canvas.create_polygon(
+                cx, cy - radius, cx + radius, cy, cx, cy + radius, cx - radius, cy,
+                fill=color, outline=color, width=3,
+            )
+            # 准星
+            self.canvas.create_line(
+                cx - radius - 4, cy, cx + radius + 4, cy, fill=color, width=3)
+            self.canvas.create_line(
+                cx, cy - radius - 4, cx, cy + radius + 4, fill=color, width=3)
+            # 标签
+            self.canvas.create_text(
+                cx + 1, cy - radius - 8 + 1, text=label, fill="#101820", anchor="s",
+                font=("Microsoft YaHei UI", 10, "bold"),
+            )
+            self.canvas.create_text(
+                cx, cy - radius - 8, text=label, fill=color, anchor="s",
+                font=("Microsoft YaHei UI", 10, "bold"),
+            )
+
     def _legend_entries(self) -> list[tuple[str, str]]:
         entries = []
         if self.show_left_edge_var.get():
@@ -1190,6 +1832,10 @@ class HostComputerApp(tk.Tk):
             entries.append(("右边界", "#288cff"))
         if self.show_center_line_var.get():
             entries.append(("中线", "#1eff50"))
+        if self.show_center_fit_var.get():
+            entries.append(("中线拟合", "#ff8c00"))
+        if self.show_s_curve_points_var.get():
+            entries.append(("S弯道点", "#ffd700"))
         regression_entries = (
             (self.show_regression_aux_left_var.get(), "辅助左线", "#ff4fa3"),
             (self.show_regression_aux_right_var.get(), "辅助右线", "#a94dff"),
@@ -1204,11 +1850,22 @@ class HostComputerApp(tk.Tk):
                 and self.show_cross_repair_var.get()
                 and not self.show_raw_view_var.get()):
             entries.append(("十字补线", "#00a990"))
-        if (self.result is not None and self.result.cross_turn_points
-                and self.show_cross_turn_points_var.get()):
+        if (self.result is not None
+                and getattr(self.result, "roundabout_active", False)
+                and not self.show_raw_view_var.get()):
+            entries.append(("环岛补线", "#a020f0"))
+        cross_pts = [p for p in self.result.cross_turn_points
+                     ] if (self.result is not None
+                           and self.result.cross_turn_points) else []
+        cross_pts = [p for p in cross_pts if p[3] != "roundabout"]
+        if cross_pts and self.show_cross_turn_points_var.get():
             entries.append(("拐点(diff 差分法)", "#ff7a00"))
-            if any(src == "diag" for _c, _r, _l, src in self.result.cross_turn_points):
+            if any(src == "diag" for _c, _r, _l, src in cross_pts):
                 entries.append(("斜入新拐点", "#ff69b4"))
+        if (self.result is not None
+                and getattr(self.result, "roundabout_turn_points", None)
+                and self.show_roundabout_points_var.get()):
+            entries.append(("环岛拐点", "#00bfff"))
         # 原始算法才有"控制分界"概念
         if self.algo_index == 0:
             entries.append(("控制分界", "#f2b72f"))
@@ -1493,9 +2150,12 @@ class HostComputerApp(tk.Tk):
 
         # 十字补线专用颜色（青色）
         CROSS_COLOR = (0, 169, 144)
+        # 环岛补线专用颜色（紫色）
+        ROUNDABOUT_COLOR = (160, 32, 240)
 
-        # 原始视图：仅当十字补线激活时切换显示补线前的原始数据。
-        raw_view = self.show_raw_view_var.get() and self.result.cross_active
+        # 原始视图：勾选后始终显示最初搜线（最长白列扫出、补线前）的边界与中线，
+        # 不依赖是否十字补线，让环岛/弯道等所有帧都能看到最原始的线。
+        raw_view = self.show_raw_view_var.get()
 
         has_cross = (self.result.cross_active
                      and self.result.cross_repaired_left
@@ -1535,34 +2195,49 @@ class HostComputerApp(tk.Tk):
                 or (y < len(self.result.right_edge_visible) and self.result.right_edge_visible[y])
             )
 
-            # 十字补线区域用青色，普通区域用红/蓝
+            # 十字补线区域用青色，环岛补线区域用紫色，普通区域用红/蓝
+            has_roundabout = (getattr(self.result, "roundabout_repaired", None) is not None
+                              and len(self.result.roundabout_repaired) > 0)
             is_left_repaired = (has_cross and y < len(self.result.cross_repaired_left)
                                 and self.result.cross_repaired_left[y])
             is_right_repaired = (has_cross and y < len(self.result.cross_repaired_right)
                                  and self.result.cross_repaired_right[y])
             is_center_repaired = (has_cross and y < len(self.result.cross_repaired_center)
                                   and self.result.cross_repaired_center[y])
+            is_roundabout = (has_roundabout and y < len(self.result.roundabout_repaired)
+                             and self.result.roundabout_repaired[y])
 
             show_left = ((is_left_repaired and self.show_cross_repair_var.get())
                          or (not is_left_repaired and self.show_left_edge_var.get()))
             show_right = ((is_right_repaired and self.show_cross_repair_var.get())
                           or (not is_right_repaired and self.show_right_edge_var.get()))
-            # 原始无效行隐藏；十字算法生成的补线不受原始可见范围限制。
-            if (left_visible or is_left_repaired) and show_left:
-                points.append((left, y, CROSS_COLOR if is_left_repaired else (255, 60, 60)))
-            if (right_visible or is_right_repaired) and show_right:
-                points.append((right, y, CROSS_COLOR if is_right_repaired else (40, 140, 255)))
+            # 原始无效行隐藏；十字/环岛补线的边界不受原始可见范围限制。
+            # 环岛归线改写的行也照常显示，但颜色统一用左右的普通红/蓝，不用紫色。
+            if (left_visible or is_left_repaired or is_roundabout) and show_left:
+                if is_left_repaired:
+                    points.append((left, y, CROSS_COLOR))
+                else:
+                    points.append((left, y, (255, 60, 60)))
+            if (right_visible or is_right_repaired or is_roundabout) and show_right:
+                if is_right_repaired:
+                    points.append((right, y, CROSS_COLOR))
+                else:
+                    points.append((right, y, (40, 140, 255)))
             if y < center_start:
                 continue
-            if is_center_repaired:
+            if is_center_repaired or is_roundabout:
                 if not self.show_cross_repair_var.get():
                     continue
             elif not self.show_center_line_var.get():
                 continue
-            # 十字补线拟合的中线使用与普通中线相同的绿色，便于对比真实边界。
-            points.append((center, y, (30, 255, 80)))
+            if is_roundabout:
+                points.append((center, y, ROUNDABOUT_COLOR))
+            else:
+                points.append((center, y, (30, 255, 80)))
 
-        # 最长白列是左右搜线的起始基准，用虚线避免遮挡边界和中线。
+        # 最长白列：从近车端(row0)向上数，该列连续白色像素的行数 = 有效搜线范围。
+        # 左最长白列（黄虚线）= 小车左边界搜索的起始列，范围上限 row < left_max_count。
+        # 右最长白列（紫虚线）= 小车右边界搜索的起始列，范围上限 row < right_max_count。
         longest_cols = (
             (self.result.longest_white_left_col, (255, 192, 0), self.show_left_longest_var.get()),
             (self.result.longest_white_right_col, (176, 80, 255), self.show_right_longest_var.get()),
@@ -1573,6 +2248,23 @@ class HostComputerApp(tk.Tk):
                     points.append((column, y, color))
                     if y + 1 < self.result.height:
                         points.append((column, y + 1, color))
+        # 环岛最长白列（状态3/4专用，灰色竖线）：竖线从底部第0行只画到该白列白区顶行
+        # （roundabout_longest_*_row），白区顶行以上不画竖线，留出环岛归线出来的左右边界。
+        # 左右各一个最长白列列。出现即自动显示，未触发重扫的帧字段为 -1 自然消失。
+        snd_left = getattr(self.result, "roundabout_longest_left_col", -1)
+        snd_right = getattr(self.result, "roundabout_longest_right_col", -1)
+        snd_row = getattr(self.result, "roundabout_longest_thresh_row", -1)
+        snd_left_top = getattr(self.result, "roundabout_longest_left_row", -1)
+        snd_right_top = getattr(self.result, "roundabout_longest_right_row", -1)
+        if snd_row >= 0:
+            gray = (128, 128, 128)
+            for snd_col, snd_top in ((snd_left, snd_left_top), (snd_right, snd_right_top)):
+                if 0 <= snd_col < self.result.width and snd_top > 0:
+                    top = min(snd_top, self.result.height)
+                    for y in range(0, top, 2):
+                        points.append((snd_col, y, gray))
+                        if y + 1 < top:
+                            points.append((snd_col, y + 1, gray))
         if (
             self.show_road_target_var.get()
             and
@@ -1619,6 +2311,10 @@ class HostComputerApp(tk.Tk):
             cross_r = sum(self.result.cross_repaired_right) if self.result.cross_repaired_right else 0
             cross_c = sum(self.result.cross_repaired_center) if self.result.cross_repaired_center else 0
             status_suffix = f"  十字补线 L{cross_l} R{cross_r} C{cross_c}"
+        rstage = int(getattr(self.result, "roundabout_return_stage", 0))
+        if rstage in (1, 2):
+            stage_name = "阶段一" if rstage == 1 else "阶段二"
+            status_suffix += f"  环岛归线:{stage_name}"
         self.status_var.set(
             f"原图 {original_w} x {original_h}    工作图 {self.result.width} x {self.result.height}    "
             f"有效行 {self.result.valid_rows}/{self.result.height}    "

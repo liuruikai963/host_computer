@@ -1,4 +1,4 @@
-"""分析 PVC 数据集第167帧右上拐点补线条件"""
+﻿"""分析 PVC 数据集第167帧右上拐点补线条件"""
 import sys, os
 HOST_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, HOST_DIR)
@@ -44,10 +44,10 @@ threshold = algo._otsu_threshold(mcu_gray, h, w)
 print(f"  Otsu阈值: {threshold}")
 
 # 搜线函数内部已按小车视角镜像处理，返回即小车视角（left=小车左=数组大列号侧）。
-(mcu_left, mcu_right, mcu_center, mcu_left_ok, mcu_right_ok,
+(car_left, car_right, car_center, car_left_ok, car_right_ok,
  valid_count, *_rest) = algo._scan_edges(mcu_gray, h, w, threshold)
 
-corners = algo._find_cross_turn_points(mcu_left, mcu_right, mcu_left_ok, mcu_right_ok, h, w)
+corners = algo._find_cross_turn_points(car_left, car_right, car_left_ok, car_right_ok, h, w)
 ld, lu, rd, ru, ld_src, lu_src, rd_src, ru_src = corners
 print(f"\n拐点检测:")
 print(f"  左下(ld) = {ld} ({ld_src})")
@@ -59,9 +59,9 @@ print(f"  右上(ru) = {ru} ({ru_src})")
 l_ll = r_ll = 0
 l_lc = r_lc = 0
 for row in range(h):
-    if not mcu_left_ok[row]: l_lc += 1; l_ll = max(l_ll, l_lc)
+    if not car_left_ok[row]: l_lc += 1; l_ll = max(l_ll, l_lc)
     else: l_lc = 0
-    if not mcu_right_ok[row]: r_lc += 1; r_ll = max(r_ll, r_lc)
+    if not car_right_ok[row]: r_lc += 1; r_ll = max(r_ll, r_lc)
     else: r_lc = 0
 longest_lost = max(l_ll, r_ll)
 print(f"\n丢线统计:")
@@ -120,15 +120,15 @@ if fc_trigger:
         print(f"\n  检查 _fit_four_points(right, {rd-2}, {rd}, {ru}, {ru+2})")
         print(f"    采样点:")
         for y in [rd-2, rd, ru, ru+2]:
-            v = mcu_right[y] if 0 <= y < h else "OOB"
-            ok = mcu_right_ok[y] if 0 <= y < h else "OOB"
+            v = car_right[y] if 0 <= y < h else "OOB"
+            ok = car_right_ok[y] if 0 <= y < h else "OOB"
             print(f"      y={y}: edge={v}, valid={ok}")
         
         try:
-            b, a = algo._fit_four_points(mcu_right, rd-2, rd, ru, ru+2)
+            b, a = algo._fit_four_points(car_right, rd-2, rd, ru, ru+2)
             print(f"    拟合成功: b={b:.4f}, a={a:.4f}")
             
-            repaired_right = algo._repair_edge(mcu_right, rd, ru, b, a, w, False)
+            repaired_right = algo._repair_edge(car_right, rd, ru, b, a, w, False)
             print(f"    补线行数: {sum(repaired_right)}")
             
             # 验证补线合理性
@@ -163,11 +163,11 @@ if upper_trigger:
         point_count = algo.upper_cross_fit_points
         right_rows = list(range(ru, min(ru + point_count, h)))
         last_row = right_rows[-1] if right_rows else -1
-        all_valid = all(mcu_right_ok[r] for r in right_rows)
+        all_valid = all(car_right_ok[r] for r in right_rows)
         print(f"\n  右侧远端补线条件:")
         print(f"    采样行 {right_rows}:")
         for r in right_rows:
-            print(f"      row{r}: edge={mcu_right[r]}, valid={mcu_right_ok[r]}")
+            print(f"      row{r}: edge={car_right[r]}, valid={car_right_ok[r]}")
         print(f"    最后一行={last_row} < h={h}: {last_row < h}")
         print(f"    全部有效: {all_valid}")
         
@@ -176,5 +176,5 @@ if upper_trigger:
             if last_row >= h:
                 print(f"      上拐点ru={ru}离画面顶端太近，无法取{point_count}个远端点")
             if not all_valid:
-                invalid = [r for r in right_rows if not mcu_right_ok[r]]
+                invalid = [r for r in right_rows if not car_right_ok[r]]
                 print(f"      无效行: {invalid}")

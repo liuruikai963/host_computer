@@ -1,4 +1,4 @@
-"""
+﻿"""
 十字补线通用分析工具（对齐上位机 mycar_algorithm.process() 逻辑）
 
 用法:
@@ -151,10 +151,10 @@ def _print_corner_diagnosis(
 
 
 def analyze_cross_from_arrays(
-    mcu_left: list,
-    mcu_right: list,
-    mcu_left_ok: list,
-    mcu_right_ok: list,
+    car_left: list,
+    car_right: list,
+    car_left_ok: list,
+    car_right_ok: list,
     center: list,
     h: int,
     w: int,
@@ -169,15 +169,15 @@ def analyze_cross_from_arrays(
     print("\n【1. 拐点检测】")
     ld, lu, rd, ru, ld_src, lu_src, rd_src, ru_src = \
         algo._find_cross_turn_points(
-            mcu_left, mcu_right, mcu_left_ok, mcu_right_ok, h, w)
+            car_left, car_right, car_left_ok, car_right_ok, h, w)
     corners = (ld, lu, rd, ru)
     sources = (ld_src, lu_src, rd_src, ru_src)
 
     corner_rows = [
-        ("左下(ld)", ld, mcu_left, mcu_left_ok, -1),
-        ("左上(lu)", lu, mcu_left, mcu_left_ok, ld),
-        ("右下(rd)", rd, mcu_right, mcu_right_ok, -1),
-        ("右上(ru)", ru, mcu_right, mcu_right_ok, rd),
+        ("左下(ld)", ld, car_left, car_left_ok, -1),
+        ("左上(lu)", lu, car_left, car_left_ok, ld),
+        ("右下(rd)", rd, car_right, car_right_ok, -1),
+        ("右上(ru)", ru, car_right, car_right_ok, rd),
     ]
     for name, row, edge, ok, down_y in corner_rows:
         status = f"✓ row={row}" if row >= 0 else "✗ 未找到"
@@ -192,12 +192,12 @@ def analyze_cross_from_arrays(
     ll_lost = rr_lost = 0
     ll_cur = rr_cur = 0
     for row in range(h):
-        if not mcu_left_ok[row]:
+        if not car_left_ok[row]:
             ll_cur += 1
             ll_lost = max(ll_lost, ll_cur)
         else:
             ll_cur = 0
-        if not mcu_right_ok[row]:
+        if not car_right_ok[row]:
             rr_cur += 1
             rr_lost = max(rr_lost, rr_cur)
         else:
@@ -252,12 +252,12 @@ def analyze_cross_from_arrays(
     if four_corner_trigger:
         print("  四拐点触发 ✓ → 进入四拐点补线")
         _analyze_four_corner_repair(
-            mcu_left, mcu_right, center, mcu_left_ok, mcu_right_ok,
+            car_left, car_right, center, car_left_ok, car_right_ok,
             corners, sources, h, w, algo)
     elif upper_trigger:
         print("  四拐点不触发，混合补线触发 ✓ → 进入 _repair_cross_hybrid")
         _analyze_hybrid_repair(
-            mcu_left, mcu_right, center, mcu_left_ok, mcu_right_ok,
+            car_left, car_right, center, car_left_ok, car_right_ok,
             corners, sources, h, w, algo)
     else:
         print("  四拐点不触发，混合补线也不触发 → 十字补线整体不执行")
@@ -266,8 +266,8 @@ def analyze_cross_from_arrays(
     # ── 6. 最终结果：直接调用 _repair_cross 验证 ──
     print("\n【6. 最终结果】")
     cross, rl, rr, rc = algo._repair_cross(
-        mcu_left, mcu_right, center,
-        mcu_left_ok, mcu_right_ok, corners, sources, h, w)
+        car_left, car_right, center,
+        car_left_ok, car_right_ok, corners, sources, h, w)
     print(f"  cross_active = {cross}")
     print(f"  左边界补线: {sum(rl)}行")
     print(f"  右边界补线: {sum(rr)}行")
@@ -396,13 +396,13 @@ def analyze_bmp(filepath: str, algo: MyCarLineFitAlgorithm, params: AlgorithmPar
     print(f"有效行(双侧真实边界): {valid_count}/{h}")
 
     # 与 process() 相同的 MCU 坐标映射（直接使用 _scan_edges 返回值）
-    mcu_left = array_left
-    mcu_right = array_right
-    mcu_left_ok = array_left_ok
-    mcu_right_ok = array_right_ok
+    car_left = array_left
+    car_right = array_right
+    car_left_ok = array_left_ok
+    car_right_ok = array_right_ok
 
     analyze_cross_from_arrays(
-        mcu_left, mcu_right, mcu_left_ok, mcu_right_ok, center, h, w, algo)
+        car_left, car_right, car_left_ok, car_right_ok, center, h, w, algo)
 
 
 def analyze_sd_record(record_dir: str, frame_idx: int, algo: MyCarLineFitAlgorithm) -> None:
@@ -447,13 +447,13 @@ def analyze_sd_record(record_dir: str, frame_idx: int, algo: MyCarLineFitAlgorit
     print(f"有效行(双侧真实边界): {valid_count}/{H}")
 
     # 与 process() 相同的 MCU 坐标映射（直接使用 _scan_edges 返回值）
-    mcu_left = array_left
-    mcu_right = array_right
-    mcu_left_ok = array_left_ok
-    mcu_right_ok = array_right_ok
+    car_left = array_left
+    car_right = array_right
+    car_left_ok = array_left_ok
+    car_right_ok = array_right_ok
 
     analyze_cross_from_arrays(
-        mcu_left, mcu_right, mcu_left_ok, mcu_right_ok, center, H, W, algo)
+        car_left, car_right, car_left_ok, car_right_ok, center, H, W, algo)
 
 
 if __name__ == "__main__":

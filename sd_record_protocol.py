@@ -51,7 +51,7 @@ def parse_header(data: bytes) -> RecordHeader:
     if not _crc_ok(data): raise ProtocolError("记录头 CRC32 错误")
     values = struct.unpack_from("<HHHHHHIIIHHIIII", data, 4)
     header = RecordHeader(*values)
-    if header.version != 2: raise ProtocolError(f"不支持的协议版本：{header.version}")
+    if header.version != 3: raise ProtocolError(f"不支持的协议版本：{header.version}")
     if header.sector_size != 512 or header.frame_sectors * header.sector_size != FRAME_SIZE: raise ProtocolError("帧扇区配置不匹配")
     if not (1 <= header.width <= 512 and 1 <= header.height <= 256): raise ProtocolError("图像尺寸非法")
     if header.image_bytes != (header.width * header.height + 7) // 8: raise ProtocolError("图像字节数不匹配")

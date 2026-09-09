@@ -335,7 +335,8 @@ class SDRecordWindow(tk.Toplevel):
         except (TypeError, ValueError):
             speed = 1.0
         speed = max(0.25, min(8.0, speed))
-        base_ms = 1000 / max(1, self.header.fps if self.header else 50)
+        # 与主界面 PVC 播放的 1x 基准保持一致（80ms/帧），速率倍率仍可调。
+        base_ms = 80
         self.after(max(10, round(base_ms / speed)), self._play_tick)
     def _render(self)->None:
         if not self.header or not self.frames:return
@@ -351,4 +352,4 @@ class SDRecordWindow(tk.Toplevel):
         row=max(0,min(h-1,frame.runtime.aim_row-1)); [point(x,row,(255,215,0)) for x in range(w)]
         if self.rotate_var.get():image=[r[::-1] for r in image[::-1]]
         photo=tk.PhotoImage(data=gray_to_ppm(image,overlays),format="PPM"); cw=max(1,self.canvas.winfo_width()); ch=max(1,self.canvas.winfo_height()); scale=max(1,min(cw//w,ch//h)); self.photo=photo.zoom(scale,scale); self.canvas.delete("all"); self.canvas.create_image((cw-w*scale)//2,(ch-h*scale)//2,image=self.photo,anchor="nw")
-        r=frame.runtime; diag_txt={0:'无',1:'左有效',2:'右有效',3:'左无效',4:'右无效'}.get(r.diag_state, f'未知({r.diag_state})'); self.frame_var.set(f"原始第 {frame.index+1} 帧 · 已保存 {self.current+1} / {len(self.frames)} · {frame.timestamp_ms} ms"); self.metrics_var.set(f"偏差: {r.deviation}\n电机: L {r.motor_left} / R {r.motor_right}\n道路: {('短直','长直','小减','大减','弯道')[r.road_type] if r.road_type<5 else r.road_type}\nOtsu: {r.otsu_threshold} · 目标行: {r.aim_row}\n十字: {r.cross_active} · 有效: {r.line_valid}\n斜入: {diag_txt}\nPD: {r.pd_output:.1f} · Gyro: {r.gyro_output:.1f}\nLockRow: {r.lock_row:.1f} · gyroZ: {r.gyro_z:.2f}")
+        r=frame.runtime; diag_txt={0:'无',1:'左有效',2:'右有效',3:'左无效',4:'右无效'}.get(r.diag_state, f'未知({r.diag_state})'); self.frame_var.set(f"原始第 {frame.index+1} 帧 · 已保存 {self.current+1} / {len(self.frames)} · {frame.timestamp_ms} ms"); self.metrics_var.set(f"偏差: {r.deviation}\n电机: L {r.motor_left} / R {r.motor_right}\n道路: {('短直','长直','小减','大减','弯道','S弯')[r.road_type] if r.road_type<6 else r.road_type}\nOtsu: {r.otsu_threshold} · 目标行: {r.aim_row}\n十字: {r.cross_active} · 有效: {r.line_valid}\n斜入: {diag_txt}\nPD: {r.pd_output:.1f} · Gyro: {r.gyro_output:.1f}\nLockRow: {r.lock_row:.1f} · gyroZ: {r.gyro_z:.2f}")

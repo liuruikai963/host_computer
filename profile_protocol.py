@@ -1,4 +1,12 @@
-"""Parser for the MCU SD profile snapshot text protocol (v1)."""
+"""Parser for the MCU SD profile snapshot text protocol (v2).
+
+v2 相对 v1 的变更（见 `D:\MRS\project\summer\三轮\上位机通讯协议与SD接收.md`）：
+- 删除内轮反转限幅 `inner_min_speed`；
+- 删除各 PD 组废弃的 `*_alpha`（straight/short/curve/brake/s_curve/long）；
+- 新增左右速度 PI 参数：left/right_speed_{kp,ki,max_iout,max_out}；
+- 槽位标签保持 MCU 发送值 `reverse data`（Stable/Fast/Reverse/Other），与 MCU `my_menu_demo.c` 一致。
+字段数量 24 -> 46。
+"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -6,37 +14,54 @@ from dataclasses import dataclass, field
 
 PROFILE_FIELDS: tuple[tuple[str, str, type], ...] = (
     ("straight_cruise", "直道巡航速度", int),
-    ("short_cruise", "短直道巡航速度", int),
     ("curve_cruise", "弯道巡航速度", int),
-    ("aim_row", "目标行", int),
+    ("short_cruise", "小减速巡航速度", int),
+    ("brake_cruise", "大减速巡航速度", int),
+    ("aim_row", "偏差计算行", int),
     ("steer_deadzone", "转向死区", int),
-    ("auto_run_timeout", "自动运行超时(s)", int),
-    ("gyro_kd", "陀螺仪 Kd", int),
-    ("inner_min_speed", "内侧轮最低速度", int),
-    ("track_threshold", "出线灰度阈值", int),
-    ("dev_lpf_alpha", "偏差 Alpha", float),
-    ("curve_row_threshold", "弯道交点行", int),
-    ("short_row_threshold", "短直道交点行", int),
+    ("auto_run_timeout", "自动巡线超时(s)", int),
+    ("gyro_kd", "Z轴角速度阻尼", int),
+    ("track_threshold", "出线检测灰度阈值", int),
+    ("dev_lpf_alpha", "偏差低通滤波系数", float),
+    ("curve_row_threshold", "弯道判定行阈值", int),
+    ("short_row_threshold", "减速区判定行阈值", int),
     ("straight_kp", "直道 Kp", float),
     ("straight_kd", "直道 Kd", float),
-    ("straight_alpha", "直道 Alpha", float),
     ("straight_max_out", "直道最大输出", float),
-    ("short_kp", "短直道 Kp", float),
-    ("short_kd", "短直道 Kd", float),
-    ("short_alpha", "短直道 Alpha", float),
-    ("short_max_out", "短直道最大输出", float),
+    ("short_kp", "小减速 Kp", float),
+    ("short_kd", "小减速 Kd", float),
+    ("short_max_out", "小减速最大输出", float),
     ("curve_kp", "弯道 Kp", float),
     ("curve_kd", "弯道 Kd", float),
-    ("curve_alpha", "弯道 Alpha", float),
     ("curve_max_out", "弯道最大输出", float),
-    ("brake_cruise", "大减速巡航速度", int),
     ("brake_kp", "大减速 Kp", float),
     ("brake_kd", "大减速 Kd", float),
-    ("brake_alpha", "大减速 Alpha", float),
     ("brake_max_out", "大减速最大输出", float),
+    ("s_curve_cruise", "S弯巡航速度", int),
+    ("s_curve_kp", "S弯 Kp", float),
+    ("s_curve_kd", "S弯 Kd", float),
+    ("s_curve_max_out", "S弯最大输出", float),
+    ("long_straight_cruise", "长直道巡航速度", int),
+    ("long_kp", "长直道 Kp", float),
+    ("long_kd", "长直道 Kd", float),
+    ("long_max_out", "长直道最大输出", float),
+    ("launch_speed", "起步加速速度", int),
+    ("launch_seconds", "起步加速时长(s)", float),
+    ("left_speed_kp", "左轮速度 Kp", float),
+    ("left_speed_ki", "左轮速度 Ki", float),
+    ("left_speed_max_iout", "左轮最大积分", float),
+    ("left_speed_max_out", "左轮最大输出", float),
+    ("right_speed_kp", "右轮速度 Kp", float),
+    ("right_speed_ki", "右轮速度 Ki", float),
+    ("right_speed_max_iout", "右轮最大积分", float),
+    ("right_speed_max_out", "右轮最大输出", float),
+    ("no_s_start", "S弯窗口开始(s)", float),
+    ("no_s_end", "S弯窗口结束(s)", float),
+    ("force_curve_start", "强制弯道开始(s)", float),
+    ("force_curve_end", "强制弯道结束(s)", float),
 )
 FIELD_TYPES = {key: value_type for key, _title, value_type in PROFILE_FIELDS}
-SLOT_LABELS = ("stable data", "fast data", "max data", "other data")
+SLOT_LABELS = ("stable data", "fast data", "reverse data", "other data")
 
 
 @dataclass(frozen=True)
