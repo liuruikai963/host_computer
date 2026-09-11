@@ -24,6 +24,8 @@ PROFILE_FIELDS: tuple[tuple[str, str, type], ...] = (
     ("auto_run_timeout", "自动巡线超时(s)", int),
     ("gyro_kd", "Z轴角速度阻尼", int),
     ("track_threshold", "出线检测灰度阈值", int),
+    ("otsu_min", "大津法下限", int),
+    ("otsu_max", "大津法上限", int),
     ("dev_lpf_alpha", "偏差低通滤波系数", float),
     ("curve_row_threshold", "弯道判定行阈值", int),
     ("short_row_threshold", "减速区判定行阈值", int),
