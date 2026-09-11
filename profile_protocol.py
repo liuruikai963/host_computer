@@ -1,11 +1,13 @@
-"""Parser for the MCU SD profile snapshot text protocol (v2).
+r"""Parser for the MCU SD profile snapshot text protocol (v2.1).
 
 v2 相对 v1 的变更（见 `D:\MRS\project\summer\三轮\上位机通讯协议与SD接收.md`）：
 - 删除内轮反转限幅 `inner_min_speed`；
 - 删除各 PD 组废弃的 `*_alpha`（straight/short/curve/brake/s_curve/long）；
 - 新增左右速度 PI 参数：left/right_speed_{kp,ki,max_iout,max_out}；
+- 新增起步速度 PI 参数：launch_speed_{kp,ki,max_iout,max_out}；
+- 新增强制弯道专属巡航速度：force_curve_cruise；
 - 槽位标签保持 MCU 发送值 `reverse data`（Stable/Fast/Reverse/Other），与 MCU `my_menu_demo.c` 一致。
-字段数量 24 -> 46。
+当前字段数量 59。
 """
 from __future__ import annotations
 
@@ -55,10 +57,23 @@ PROFILE_FIELDS: tuple[tuple[str, str, type], ...] = (
     ("right_speed_ki", "右轮速度 Ki", float),
     ("right_speed_max_iout", "右轮最大积分", float),
     ("right_speed_max_out", "右轮最大输出", float),
+    ("launch_speed_kp", "起步速度 Kp", float),
+    ("launch_speed_ki", "起步速度 Ki", float),
+    ("launch_speed_max_iout", "起步速度最大积分", float),
+    ("launch_speed_max_out", "起步速度最大输出", float),
     ("no_s_start", "S弯窗口开始(s)", float),
     ("no_s_end", "S弯窗口结束(s)", float),
     ("force_curve_start", "强制弯道开始(s)", float),
     ("force_curve_end", "强制弯道结束(s)", float),
+    ("force_curve_cruise", "强制弯道巡航速度", int),
+    ("roundabout_cruise", "环岛巡航速度", int),
+    ("roundabout_kp", "环岛转向 Kp", float),
+    ("roundabout_kd", "环岛转向 Kd", float),
+    ("roundabout_max_out", "环岛转向最大输出", float),
+    ("roundabout_speed_kp", "环岛速度 Kp", float),
+    ("roundabout_speed_ki", "环岛速度 Ki", float),
+    ("roundabout_speed_max_iout", "环岛速度最大积分", float),
+    ("roundabout_speed_max_out", "环岛速度最大输出", float),
 )
 FIELD_TYPES = {key: value_type for key, _title, value_type in PROFILE_FIELDS}
 SLOT_LABELS = ("stable data", "fast data", "reverse data", "other data")
